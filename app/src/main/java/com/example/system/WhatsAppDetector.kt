@@ -1,21 +1,21 @@
 package com.example.system
 
-import android.content.ClipData
-import android.content.ClipboardManager
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
-import android.provider.ContactsContract
 import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
+import com.example.service.WhatsAppAccessibilityService
 
 data class WhatsAppPackageInfo(
   val packageName: String,
   val label: String,
   val versionName: String,
-  val versionCode: Long,
-  val isOutdated: Boolean,
 )
 
 data class WhatsAppInstallStatus(
@@ -24,9 +24,6 @@ data class WhatsAppInstallStatus(
 ) {
   val isInstalled: Boolean
     get() = installedPackages.isNotEmpty()
-
-  val isOutdated: Boolean
-    get() = selectedPackage?.isOutdated == true
 }
 
 object WhatsAppDetector {
@@ -41,24 +38,17 @@ object WhatsAppDetector {
     val pm = context.packageManager
     val candidates =
       listOf(
-        PACKAGE_WHATSAPP to "WhatsApp Messenger",
+        PACKAGE_WHATSAPP to "WhatsApp",
         PACKAGE_WHATSAPP_BUSINESS to "WhatsApp Business",
       )
 
     val found =
       candidates.mapNotNull { (pkg, label) ->
         getPackageInfoCompat(pm, pkg)?.let { info ->
-          val versionName = info.versionName ?: "Unknown"
-          val versionCode =
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
-            else @Suppress("DEPRECATION") info.versionCode.toLong()
-          val outdated = isVersionLikelyOutdated(versionName)
           WhatsAppPackageInfo(
             packageName = pkg,
             label = label,
-            versionName = versionName,
-            versionCode = versionCode,
-            isOutdated = outdated,
+            versionName = info.versionName ?: "Unknown",
           )
         }
       }
@@ -80,17 +70,9 @@ object WhatsAppDetector {
     }
   }
 
-  private fun isVersionLikelyOutdated(versionName: String): Boolean {
-    val parts = versionName.split(".").mapNotNull { it.toIntOrNull() }
-    if (parts.size < 2) return false
-    val major = parts[0]
-    val minor = parts[1]
-    return major < 2 || (major == 2 && minor < 23)
-  }
-
   fun launchOfficialWhatsApp(context: Context, packageName: String): Boolean {
     val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
-    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     return try {
       context.startActivity(intent)
       true
@@ -99,26 +81,51 @@ object WhatsAppDetector {
     }
   }
 
-  fun launchSaveContactIntent(
-    context: Context,
-    phoneNumber: String,
-    displayLabel: String,
-  ): Boolean {
+  fun isAccessibilityServiceEnabled(context: Context): Boolean {
+    val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
+    val expected = ComponentName(context, WhatsAppAccessibilityService::class.java)
+    val enabledServices =
+      am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+    if (
+      enabledServices.any {
+        val si = it.resolveInfo?.serviceInfo
+        si != null && si.packageName == expected.packageName && si.name == expected.className
+      }
+    ) {
+      return true
+    }
+    val settingValue =
+      Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+      ) ?: return false
+    val flatName = expected.flattenToString()
+    val shortName = expected.flattenToShortString()
+    return settingValue.split(':').any {
+      it.equals(flatName, ignoreCase = true) || it.equals(shortName, ignoreCase = true)
+    }
+  }
+
+  fun openAccessibilitySettings(context: Context) {
     val intent =
-      Intent(ContactsContract.Intents.Insert.ACTION).apply {
-        type = ContactsContract.RawContacts.CONTENT_TYPE
-        putExtra(ContactsContract.Intents.Insert.PHONE, phoneNumber)
-        if (displayLabel.isNotBlank()) {
-          putExtra(ContactsContract.Intents.Insert.NAME, displayLabel)
-        }
+      Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
       }
-    return try {
-      context.startActivity(intent)
-      true
-    } catch (_: Exception) {
-      false
-    }
+    runCatching { context.startActivity(intent) }
+  }
+
+  fun canDrawOverlays(context: Context): Boolean {
+    return Settings.canDrawOverlays(context)
+  }
+
+  fun openOverlaySettings(context: Context) {
+    val intent =
+      Intent(
+          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+          Uri.parse("package:${context.packageName}"),
+        )
+        .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+    runCatching { context.startActivity(intent) }
   }
 
   fun openAppNotificationSettings(context: Context) {
@@ -129,15 +136,10 @@ object WhatsAppDetector {
         }
       } else {
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-          data = android.net.Uri.fromParts("package", context.packageName, null)
+          data = Uri.fromParts("package", context.packageName, null)
         }
       }
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(intent) }
-  }
-
-  fun copyToClipboard(context: Context, label: String, value: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
   }
 }

@@ -5,17 +5,14 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.GroupFlowApplication
+import com.example.data.local.AutomationStep
 import com.example.data.local.OperationLogEntity
-import com.example.data.local.OperationSessionEntity
 import com.example.data.local.OperationStatus
 import com.example.data.local.PhoneEntryEntity
-import com.example.data.local.SessionState
 import com.example.data.local.TargetGroupEntity
 import com.example.data.preferences.UserSettings
-import com.example.data.repository.ImportBatchSummary
-import com.example.domain.ParsedImportRow
-import com.example.domain.PhoneNumberUtils
-import com.example.service.GroupOperationService
+import com.example.service.FloatingControlService
+import com.example.service.LiveAutomationState
 import com.example.system.NetworkStatus
 import com.example.system.WhatsAppDetector
 import com.example.system.WhatsAppInstallStatus
@@ -31,45 +28,35 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class DashboardMetrics(
-  val totalNumbers: Int = 0,
-  val validNumbers: Int = 0,
-  val invalidNumbers: Int = 0,
-  val successfullyAdded: Int = 0,
-  val pendingNumbers: Int = 0,
-  val failedOperations: Int = 0,
-  val skippedNumbers: Int = 0,
-  val duplicateCount: Int = 0,
-)
-
 data class MainUiState(
   val phoneEntries: List<PhoneEntryEntity> = emptyList(),
-  val metrics: DashboardMetrics = DashboardMetrics(),
-  val activeTargetGroup: TargetGroupEntity? = null,
-  val recentTargetGroups: List<TargetGroupEntity> = emptyList(),
+  val targetGroup: TargetGroupEntity? = null,
   val operationLogs: List<OperationLogEntity> = emptyList(),
-  val session: OperationSessionEntity? = null,
-  val currentSessionEntry: PhoneEntryEntity? = null,
+  val automation: LiveAutomationState = LiveAutomationState(),
   val settings: UserSettings = UserSettings(),
   val networkStatus: NetworkStatus = NetworkStatus(),
   val whatsAppStatus: WhatsAppInstallStatus = WhatsAppInstallStatus(),
-  val importPreviewRows: List<ParsedImportRow> = emptyList(),
-  val importSourceLabel: String = "",
-  val lastImportSummary: ImportBatchSummary? = null,
-  val numberFilterStatus: OperationStatus? = null,
-  val numberSearchQuery: String = "",
+  val isAccessibilityEnabled: Boolean = false,
+  val isOverlayEnabled: Boolean = false,
 ) {
-  val sessionState: SessionState
+  val totalCount: Int get() = phoneEntries.size
+  val pendingCount: Int get() = phoneEntries.count { it.isValid && it.status == OperationStatus.PENDING }
+  val addedCount: Int get() = phoneEntries.count { it.status == OperationStatus.ADDED }
+  val failedCount: Int
     get() =
-      session?.sessionState?.let { runCatching { SessionState.valueOf(it) }.getOrNull() }
-        ?: SessionState.IDLE
-
-  val isOperationActive: Boolean
+      phoneEntries.count {
+        !it.isValid ||
+          it.status == OperationStatus.FAILED ||
+          it.status == OperationStatus.NOT_FOUND
+      }
+  val nextPendingEntry: PhoneEntryEntity?
+    get() = phoneEntries.firstOrNull { it.isValid && it.status == OperationStatus.PENDING }
+  val isPausedMidQueue: Boolean
     get() =
-      sessionState == SessionState.RUNNING ||
-        sessionState == SessionState.PAUSED ||
-        sessionState == SessionState.AWAITING_GROUP_CONFIRM ||
-        sessionState == SessionState.AWAITING_MEMBER_CONFIRM
+      !automation.isRunning &&
+        (automation.step == AutomationStep.STOPPED ||
+          automation.step == AutomationStep.ERROR ||
+          (phoneEntries.any { it.status != OperationStatus.PENDING } && pendingCount > 0))
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -78,91 +65,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
   private val repo = app.repository
   private val prefs = app.preferencesRepository
   private val connectivity = app.connectivityObserver
+  private val controller = app.automationController
 
   private val _whatsAppStatus =
     MutableStateFlow(WhatsAppDetector.inspectInstalledWhatsApp(application))
-  private val _importPreviewRows = MutableStateFlow<List<ParsedImportRow>>(emptyList())
-  private val _importSourceLabel = MutableStateFlow("")
-  private val _lastImportSummary = MutableStateFlow<ImportBatchSummary?>(null)
-  private val _numberFilter = MutableStateFlow<OperationStatus?>(null)
-  private val _numberQuery = MutableStateFlow("")
+  private val _accessibilityEnabled =
+    MutableStateFlow(WhatsAppDetector.isAccessibilityServiceEnabled(application))
+  private val _overlayEnabled = MutableStateFlow(WhatsAppDetector.canDrawOverlays(application))
 
   private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
   val events: SharedFlow<String> = _events.asSharedFlow()
 
-  private val baseDataFlow =
+  private val dbFlow =
     combine(
       repo.allPhoneEntries,
-      repo.activeTargetGroup,
-      repo.recentTargetGroups,
+      repo.targetGroup,
       repo.allOperationLogs,
-      repo.operationSession,
-    ) { entries, activeGroup, recentGroups, logs, session ->
-      BaseDataBundle(entries, activeGroup, recentGroups, logs, session)
+      controller.state,
+    ) { entries, group, logs, autoState ->
+      DbBundle(entries, group, logs, autoState)
     }
 
-  private val systemDataFlow =
+  private val sysFlow =
     combine(
       prefs.settingsFlow,
       connectivity.networkStatus,
       _whatsAppStatus,
-    ) { settings, network, wa ->
-      SystemBundle(settings, network, wa)
-    }
-
-  private val transientUiFlow =
-    combine(
-      _importPreviewRows,
-      _importSourceLabel,
-      _lastImportSummary,
-      _numberFilter,
-      _numberQuery,
-    ) { preview, label, summary, filter, query ->
-      TransientBundle(preview, label, summary, filter, query)
+      _accessibilityEnabled,
+      _overlayEnabled,
+    ) { settings, net, wa, acc, ov ->
+      SysBundle(settings, net, wa, acc, ov)
     }
 
   val uiState: StateFlow<MainUiState> =
-    combine(baseDataFlow, systemDataFlow, transientUiFlow) { base, sys, trans ->
-        val entries = base.entries
-        val seenKeys = mutableSetOf<String>()
-        var duplicateCount = 0
-        for (e in entries) {
-          val key = if (e.isValid) e.normalizedNumber else e.rawInput.trim()
-          if (!seenKeys.add(key)) duplicateCount++
-        }
-
-        val metrics =
-          DashboardMetrics(
-            totalNumbers = entries.size,
-            validNumbers = entries.count { it.isValid },
-            invalidNumbers = entries.count { !it.isValid },
-            successfullyAdded = entries.count { it.status == OperationStatus.SUCCESSFULLY_ADDED },
-            pendingNumbers =
-              entries.count { it.isValid && it.status == OperationStatus.PENDING },
-            failedOperations = entries.count { it.status.isFailureBucket || !it.isValid },
-            skippedNumbers = entries.count { it.status == OperationStatus.SKIPPED },
-            duplicateCount = duplicateCount,
-          )
-
-        val currentEntry =
-          base.session?.currentEntryId?.let { id -> entries.firstOrNull { it.id == id } }
-
+    combine(dbFlow, sysFlow) { db, sys ->
         MainUiState(
-          phoneEntries = entries,
-          metrics = metrics,
-          activeTargetGroup = base.activeGroup,
-          recentTargetGroups = base.recentGroups,
-          operationLogs = base.logs,
-          session = base.session,
-          currentSessionEntry = currentEntry,
+          phoneEntries = db.entries,
+          targetGroup = db.group,
+          operationLogs = db.logs,
+          automation = db.auto,
           settings = sys.settings,
-          networkStatus = sys.network,
+          networkStatus = sys.net,
           whatsAppStatus = sys.wa,
-          importPreviewRows = trans.preview,
-          importSourceLabel = trans.sourceLabel,
-          lastImportSummary = trans.summary,
-          numberFilterStatus = trans.filter,
-          numberSearchQuery = trans.query,
+          isAccessibilityEnabled = sys.acc,
+          isOverlayEnabled = sys.ov,
         )
       }
       .stateIn(
@@ -171,75 +117,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = MainUiState(),
       )
 
-  fun refreshSystemStatus() {
+  fun refreshPermissionsAndSystem() {
     connectivity.refresh()
     val preferred = uiState.value.settings.preferredWhatsAppPackage
     _whatsAppStatus.value = WhatsAppDetector.inspectInstalledWhatsApp(app, preferred)
+    _accessibilityEnabled.value = WhatsAppDetector.isAccessibilityServiceEnabled(app)
+    _overlayEnabled.value = WhatsAppDetector.canDrawOverlays(app)
   }
 
-  fun setNumberSearchQuery(query: String) {
-    _numberQuery.value = query
-  }
-
-  fun setNumberFilter(status: OperationStatus?) {
-    _numberFilter.value = status
-  }
-
-  fun addManualNumber(rawInput: String, label: String, countryCode: String) {
+  fun arrangePastedNumbers(rawText: String, countryCode: String, replaceExisting: Boolean = false) {
+    if (rawText.isBlank()) {
+      viewModelScope.launch { _events.emit("Paste one or more phone numbers first") }
+      return
+    }
     viewModelScope.launch {
-      val result = repo.addManualNumber(rawInput, label, countryCode)
-      result
-        .onSuccess { entry ->
-          if (entry.isValid) {
-            _events.emit("Saved ${entry.normalizedNumber} locally")
-          } else {
-            _events.emit("Saved as invalid entry: ${entry.validationError}")
-          }
-        }
-        .onFailure { err -> _events.emit(err.message ?: "Could not add number") }
+      prefs.setDefaultCountryCode(countryCode)
+      val res = repo.pasteAndArrangeNumbers(rawText, countryCode, replaceExisting)
+      _events.emit(
+        "Arranged ${res.addedValidCount} valid number(s)" +
+          (if (res.duplicateSkippedCount > 0) " · ${res.duplicateSkippedCount} duplicates skipped" else "") +
+          (if (res.invalidCount > 0) " · ${res.invalidCount} invalid" else "")
+      )
     }
   }
 
-  fun updateNumber(entry: PhoneEntryEntity, rawInput: String, label: String, countryCode: String) {
-    viewModelScope.launch {
-      repo.updateNumber(entry, rawInput, label, countryCode)
-      _events.emit("Updated ${entry.rawInput}")
-    }
-  }
-
-  fun deleteNumber(id: Long) {
-    viewModelScope.launch {
-      repo.deleteNumber(id)
-      _events.emit("Number removed")
-    }
-  }
-
-  fun removeDuplicates() {
-    viewModelScope.launch {
-      val removed = repo.removeDuplicateNumbers(uiState.value.phoneEntries)
-      if (removed > 0) {
-        _events.emit("Removed $removed duplicate entries")
-      } else {
-        _events.emit("No duplicates found")
-      }
-    }
-  }
-
-  fun deleteInvalidNumbers() {
-    viewModelScope.launch {
-      repo.deleteAllInvalidNumbers()
-      _events.emit("Removed invalid entries")
-    }
-  }
-
-  fun resetUnfinishedToPending() {
-    viewModelScope.launch {
-      repo.resetUnfinishedToPending()
-      _events.emit("Unfinished numbers reset to Pending")
-    }
-  }
-
-  fun parseImportUri(uri: Uri, displayName: String, countryCode: String) {
+  fun importFromFile(uri: Uri, countryCode: String) {
     viewModelScope.launch {
       val text =
         withContext(Dispatchers.IO) {
@@ -252,160 +154,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _events.emit("Selected file is empty or unreadable")
         return@launch
       }
-      _importSourceLabel.value = displayName
-      _lastImportSummary.value = null
-      _importPreviewRows.value = PhoneNumberUtils.parseNumbersFromText(text, countryCode)
+      val res = repo.pasteAndArrangeNumbers(text, countryCode, replaceExisting = false)
+      _events.emit("Imported & arranged ${res.addedValidCount} valid number(s)")
     }
   }
 
-  fun parsePastedText(text: String, countryCode: String) {
-    _importSourceLabel.value = "Pasted Batch"
-    _lastImportSummary.value = null
-    _importPreviewRows.value = PhoneNumberUtils.parseNumbersFromText(text, countryCode)
-  }
-
-  fun clearImportPreview() {
-    _importPreviewRows.value = emptyList()
-    _importSourceLabel.value = ""
-    _lastImportSummary.value = null
-  }
-
-  fun commitImport(deduplicate: Boolean) {
-    val rows = _importPreviewRows.value
-    if (rows.isEmpty()) return
-    viewModelScope.launch {
-      val summary = repo.importNumbers(rows, deduplicate = deduplicate)
-      _lastImportSummary.value = summary
-      _importPreviewRows.value = emptyList()
-      _events.emit(
-        "Imported ${summary.addedValidCount} valid, ${summary.addedInvalidCount} invalid (${summary.skippedDuplicatesCount} duplicates skipped)"
-      )
-    }
-  }
-
-  fun openOfficialWhatsApp(packageName: String? = null): Boolean {
-    refreshSystemStatus()
-    val pkg =
-      packageName
-        ?: uiState.value.whatsAppStatus.selectedPackage?.packageName
-        ?: WhatsAppDetector.PACKAGE_WHATSAPP
-    val launched = WhatsAppDetector.launchOfficialWhatsApp(app, pkg)
-    if (!launched) {
-      viewModelScope.launch {
-        _events.emit("Official WhatsApp is not installed on this device")
-      }
-    }
-    return launched
-  }
-
-  fun saveConfirmedTargetGroup(title: String, packageName: String, adminConfirmed: Boolean) {
-    val cleaned = title.trim()
+  fun saveTargetGroup(groupName: String, packageName: String) {
+    val cleaned = groupName.trim()
     if (cleaned.isEmpty()) {
-      viewModelScope.launch { _events.emit("Please enter the visible WhatsApp group title") }
-      return
-    }
-    if (!adminConfirmed) {
-      viewModelScope.launch {
-        _events.emit("Confirm that you are an authorized administrator of \"$cleaned\"")
-      }
+      viewModelScope.launch { _events.emit("Enter the WhatsApp group name first") }
       return
     }
     viewModelScope.launch {
-      repo.saveConfirmedTargetGroup(
-        groupTitle = cleaned,
-        packageName = packageName,
-        adminConfirmed = true,
-      )
-      _events.emit("Target group \"$cleaned\" confirmed and saved locally")
+      repo.saveTargetGroup(cleaned, packageName)
+      _events.emit("Group \"$cleaned\" saved locally")
     }
   }
 
-  fun clearTargetGroup() {
-    viewModelScope.launch {
-      repo.clearTargetGroup()
-      _events.emit("Target group cleared")
-    }
-  }
-
-  fun startGuidedOperation(): Boolean {
-    refreshSystemStatus()
+  fun startOrResumeAutomation(groupNameInput: String) {
+    refreshPermissionsAndSystem()
     val state = uiState.value
+
     if (!state.whatsAppStatus.isInstalled) {
+      viewModelScope.launch { _events.emit("Official WhatsApp is not installed on this device.") }
+      return
+    }
+    if (!state.isAccessibilityEnabled) {
       viewModelScope.launch {
-        _events.emit("Official WhatsApp is not installed. Install WhatsApp first.")
+        _events.emit("Enable Accessibility Service first so the app can auto-click in WhatsApp.")
       }
-      return false
+      return
     }
     if (!state.networkStatus.isOnline) {
       viewModelScope.launch {
-        _events.emit("Offline Mode: Internet connection is required to add group members.")
-      }
-      return false
-    }
-    val group = state.activeTargetGroup
-    if (group == null || !group.isConfirmedByUser || !group.isAdminConfirmed) {
-      viewModelScope.launch {
-        _events.emit("Select and confirm a target WhatsApp group with admin permission first.")
-      }
-      return false
-    }
-    if (state.metrics.pendingNumbers == 0) {
-      viewModelScope.launch {
-        _events.emit("No pending valid phone numbers to process.")
-      }
-      return false
-    }
-    GroupOperationService.sendAction(app, GroupOperationService.ACTION_START)
-    return true
-  }
-
-  fun confirmGroupOpenedInWhatsApp() {
-    GroupOperationService.sendAction(app, GroupOperationService.ACTION_CONFIRM_GROUP)
-  }
-
-  fun pauseOperation() {
-    GroupOperationService.sendAction(app, GroupOperationService.ACTION_PAUSE)
-  }
-
-  fun resumeOperation() {
-    refreshSystemStatus()
-    if (!uiState.value.networkStatus.isOnline) {
-      viewModelScope.launch {
-        _events.emit("Cannot resume while offline. Connect to Wi-Fi or mobile data.")
+        _events.emit("Device is offline. WhatsApp needs internet to search & add members.")
       }
       return
     }
-    GroupOperationService.sendAction(app, GroupOperationService.ACTION_RESUME)
-  }
 
-  fun stopOperation() {
-    GroupOperationService.sendAction(app, GroupOperationService.ACTION_STOP)
-  }
+    val groupName = groupNameInput.trim().ifBlank { state.targetGroup?.groupTitle.orEmpty() }
+    if (groupName.isBlank()) {
+      viewModelScope.launch { _events.emit("Enter the WhatsApp group name first.") }
+      return
+    }
+    if (state.pendingCount == 0) {
+      viewModelScope.launch {
+        _events.emit("No pending valid numbers. Paste numbers or tap Reset Pending.")
+      }
+      return
+    }
 
-  fun recordStepOutcome(entryId: Long, status: OperationStatus, reason: String? = null) {
-    GroupOperationService.recordOutcome(app, entryId, status, reason)
-  }
-
-  fun copyAndLaunchWhatsApp(phoneNumber: String) {
-    WhatsAppDetector.copyToClipboard(app, "WhatsApp Member Number", phoneNumber)
     val pkg =
-      uiState.value.activeTargetGroup?.packageName
-        ?: uiState.value.whatsAppStatus.selectedPackage?.packageName
-        ?: WhatsAppDetector.PACKAGE_WHATSAPP
-    val launched = WhatsAppDetector.launchOfficialWhatsApp(app, pkg)
+      state.whatsAppStatus.selectedPackage?.packageName ?: state.settings.preferredWhatsAppPackage
+
     viewModelScope.launch {
-      if (launched) {
-        _events.emit("Copied $phoneNumber and opened WhatsApp")
-      } else {
-        _events.emit("Copied $phoneNumber · WhatsApp package not found")
+      repo.saveTargetGroup(groupName, pkg)
+      val result =
+        controller.startOrResume(
+          groupTitle = groupName,
+          packageName = pkg,
+          resumeFromSaved = state.isPausedMidQueue,
+        )
+      result.onFailure { err ->
+        _events.emit(err.message ?: "Unable to start automation")
       }
     }
   }
 
-  fun saveContactInDeviceAddressBook(phoneNumber: String, label: String) {
-    val ok = WhatsAppDetector.launchSaveContactIntent(app, phoneNumber, label)
-    if (!ok) {
-      viewModelScope.launch { _events.emit("No Contacts app available to insert contact") }
+  fun stopAutomation() {
+    controller.stopAutomation(byUser = true)
+    FloatingControlService.dismiss(app)
+  }
+
+  fun deleteNumber(id: Long) {
+    viewModelScope.launch { repo.deleteNumber(id) }
+  }
+
+  fun resetAllPending() {
+    viewModelScope.launch {
+      repo.resetAllToPending()
+      _events.emit("All valid numbers reset to Pending (#1)")
+    }
+  }
+
+  fun clearAllNumbers() {
+    viewModelScope.launch {
+      repo.clearAllNumbers()
+      _events.emit("Number list cleared")
     }
   }
 
@@ -413,54 +248,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch { prefs.setDefaultCountryCode(code) }
   }
 
-  fun updatePreferredWhatsAppPackage(pkg: String) {
+  fun updatePreferredPackage(pkg: String) {
     viewModelScope.launch {
       prefs.setPreferredWhatsAppPackage(pkg)
       _whatsAppStatus.value = WhatsAppDetector.inspectInstalledWhatsApp(app, pkg)
     }
   }
 
-  fun updateStepPacing(seconds: Int) {
-    viewModelScope.launch { prefs.setStepPacingSeconds(seconds) }
+  fun openAccessibilitySettings() {
+    WhatsAppDetector.openAccessibilitySettings(app)
   }
 
-  fun updateDarkTheme(enabled: Boolean) {
-    viewModelScope.launch { prefs.setDarkThemeEnabled(enabled) }
-  }
-
-  fun updateCopyNumberAuto(enabled: Boolean) {
-    viewModelScope.launch { prefs.setCopyNumberAutomatically(enabled) }
+  fun openOverlaySettings() {
+    WhatsAppDetector.openOverlaySettings(app)
   }
 
   fun wipeAllLocalData() {
     viewModelScope.launch {
-      GroupOperationService.sendAction(app, GroupOperationService.ACTION_STOP)
+      controller.stopAutomation(byUser = true)
+      FloatingControlService.dismiss(app)
       repo.wipeAllLocalData()
       prefs.clearAllPreferences()
-      clearImportPreview()
-      _events.emit("All local numbers, target groups, logs, and settings deleted")
+      _events.emit("All local numbers, group name, and logs deleted")
     }
   }
 
-  private data class BaseDataBundle(
+  private data class DbBundle(
     val entries: List<PhoneEntryEntity>,
-    val activeGroup: TargetGroupEntity?,
-    val recentGroups: List<TargetGroupEntity>,
+    val group: TargetGroupEntity?,
     val logs: List<OperationLogEntity>,
-    val session: OperationSessionEntity?,
+    val auto: LiveAutomationState,
   )
 
-  private data class SystemBundle(
+  private data class SysBundle(
     val settings: UserSettings,
-    val network: NetworkStatus,
+    val net: NetworkStatus,
     val wa: WhatsAppInstallStatus,
-  )
-
-  private data class TransientBundle(
-    val preview: List<ParsedImportRow>,
-    val sourceLabel: String,
-    val summary: ImportBatchSummary?,
-    val filter: OperationStatus?,
-    val query: String,
+    val acc: Boolean,
+    val ov: Boolean,
   )
 }

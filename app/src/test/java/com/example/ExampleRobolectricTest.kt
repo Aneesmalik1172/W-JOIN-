@@ -6,12 +6,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.AppDatabase
 import com.example.data.local.OperationStatus
 import com.example.data.repository.GroupManagerRepository
-import com.example.domain.PhoneNumberUtils
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -47,50 +45,47 @@ class ExampleRobolectricTest {
   fun `app name and developer credit match specification`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     assertEquals("GroupFlow Admin", context.getString(R.string.app_name))
-    assertEquals("Developed by Mr AM ♥️", context.getString(R.string.developer_credit))
+    assertEquals("Developed by Mr AM ♥♥️".replace("♥♥️", "♥️"), context.getString(R.string.developer_credit))
   }
 
   @Test
-  fun `offline room workflow persists numbers, target group, logs, and wipes cleanly`() = runTest {
-    val rows =
-      PhoneNumberUtils.parseNumbersFromText(
-        "Alice, +14155550101\nBob, +14155550101\nInvalid, abc12\n+923001234567",
-        "+1",
+  fun `paste arrange, target group, stop-resume queue, and wipe work offline`() = runTest {
+    val arrangeResult =
+      repo.pasteAndArrangeNumbers(
+        rawBatchText = "+923001234567, +923011234567\n+923001234567\nbad12",
+        defaultCountryCode = "+92",
       )
-    val summary = repo.importNumbers(rows, deduplicate = true)
-    assertEquals(2, summary.addedValidCount)
-    assertEquals(1, summary.addedInvalidCount)
-    assertEquals(1, summary.skippedDuplicatesCount)
+    assertEquals(2, arrangeResult.addedValidCount)
+    assertEquals(1, arrangeResult.duplicateSkippedCount)
+    assertEquals(1, arrangeResult.invalidCount)
 
-    repo.saveConfirmedTargetGroup(
-      groupTitle = "Engineering Team",
-      packageName = "com.whatsapp",
-      adminConfirmed = true,
-    )
-    val activeGroup = repo.getActiveTargetGroup()
-    assertNotNull(activeGroup)
-    assertEquals("Engineering Team", activeGroup?.groupTitle)
-    assertTrue(activeGroup?.isAdminConfirmed == true)
+    repo.saveTargetGroup("Friends Group", "com.whatsapp")
+    val group = repo.getTargetGroup()
+    assertNotNull(group)
+    assertEquals("Friends Group", group?.groupTitle)
 
     val pending = repo.getPendingValidEntries()
     assertEquals(2, pending.size)
-    repo.recordMemberOutcome(
-      entry = pending.first(),
-      groupTitle = "Engineering Team",
-      newStatus = OperationStatus.SUCCESSFULLY_ADDED,
-      reason = "Confirmed by admin",
-    )
+    assertEquals(1, pending[0].orderIndex)
+    assertEquals(2, pending[1].orderIndex)
+
+    // Simulate selecting #1 then stopping before #2
+    repo.markEntryOutcome(pending[0], "Friends Group", OperationStatus.SELECTED, "Selected")
+    val remaining = repo.getPendingValidEntries()
+    assertEquals(1, remaining.size)
+    assertEquals(2, remaining[0].orderIndex)
+
+    // Confirm final Add Members
+    repo.commitAllSelectedAsAdded("Friends Group")
+    val allEntries = repo.allPhoneEntries.first()
+    assertEquals(OperationStatus.ADDED, allEntries.first { it.orderIndex == 1 }.status)
 
     val logs = repo.allOperationLogs.first()
-    assertEquals(1, logs.size)
-    assertEquals(OperationStatus.SUCCESSFULLY_ADDED, logs.first().status)
-
-    val allEntries = repo.allPhoneEntries.first()
-    assertFalse(allEntries.isEmpty())
+    assertEquals(2, logs.size)
 
     repo.wipeAllLocalData()
     assertTrue(repo.allPhoneEntries.first().isEmpty())
     assertTrue(repo.allOperationLogs.first().isEmpty())
-    assertNull(repo.getActiveTargetGroup())
+    assertNull(repo.getTargetGroup())
   }
 }

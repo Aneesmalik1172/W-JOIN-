@@ -31,9 +31,9 @@ object PhoneNumberUtils {
 
   val COMMON_COUNTRY_CODES =
     listOf(
+      "+92" to "Pakistan (+92)",
       "+1" to "US / Canada (+1)",
       "+44" to "United Kingdom (+44)",
-      "+92" to "Pakistan (+92)",
       "+91" to "India (+91)",
       "+971" to "UAE (+971)",
       "+966" to "Saudi Arabia (+966)",
@@ -50,7 +50,7 @@ object PhoneNumberUtils {
 
   fun validateAndNormalize(
     rawInput: String,
-    defaultCountryCode: String = "+1",
+    defaultCountryCode: String = "+92",
   ): PhoneValidationResult {
     val trimmed = rawInput.trim()
     if (trimmed.isEmpty()) {
@@ -59,30 +59,25 @@ object PhoneNumberUtils {
         normalizedNumber = "",
         countryCode = defaultCountryCode,
         isValid = false,
-        errorReason = "Phone number cannot be empty",
+        errorReason = "Empty number",
       )
     }
 
-    // Remove common visual separators
     var cleaned = trimmed.replace(Regex("[\\s\\-().]"), "")
-
-    // Convert 00 international dialing prefix to +
     if (cleaned.startsWith("00")) {
       cleaned = "+" + cleaned.substring(2)
     }
 
-    // Reject illegal characters
     if (!cleaned.matches(Regex("^\\+?[0-9]+$"))) {
       return PhoneValidationResult(
         rawInput = rawInput,
         normalizedNumber = cleaned,
         countryCode = "",
         isValid = false,
-        errorReason = "Contains invalid characters (digits and + only)",
+        errorReason = "Invalid characters",
       )
     }
 
-    // Apply default country code when international '+' is missing
     val normalized =
       if (cleaned.startsWith("+")) {
         cleaned
@@ -96,7 +91,7 @@ object PhoneNumberUtils {
             normalizedNumber = cleaned,
             countryCode = cc,
             isValid = false,
-            errorReason = "No subscriber digits after leading zero",
+            errorReason = "No digits after leading zero",
           )
         }
         cc + nationalDigits
@@ -109,7 +104,7 @@ object PhoneNumberUtils {
         normalizedNumber = normalized,
         countryCode = extractCountryCode(normalized),
         isValid = false,
-        errorReason = "Too short (minimum 7 digits with country code)",
+        errorReason = "Too short (min 7 digits)",
       )
     }
     if (digitsOnly.length > 15) {
@@ -118,7 +113,7 @@ object PhoneNumberUtils {
         normalizedNumber = normalized,
         countryCode = extractCountryCode(normalized),
         isValid = false,
-        errorReason = "Exceeds E.164 maximum of 15 digits",
+        errorReason = "Too long (max 15 digits)",
       )
     }
     if (digitsOnly.first() == '0') {
@@ -146,70 +141,54 @@ object PhoneNumberUtils {
       ?: e164Number.take(minOf(3, e164Number.length))
   }
 
+  /**
+   * Parses pasted bulk numbers separated by newlines, commas, semicolons, tabs, or spaces
+   * between distinct numbers while preserving formatted single numbers like "+92 300 1234567".
+   */
   fun parseNumbersFromText(
     content: String,
-    defaultCountryCode: String = "+1",
+    defaultCountryCode: String = "+92",
   ): List<ParsedImportRow> {
-    val lines = content.lines()
+    val primaryChunks =
+      content
+        .split('\n', '\r', ',', ';', '\t')
+        .map { it.trim().trim('"', '\'') }
+        .filter { it.isNotEmpty() && !it.startsWith("#") }
+
     val results = mutableListOf<ParsedImportRow>()
 
-    for (line in lines) {
-      val trimmedLine = line.trim()
-      if (trimmedLine.isEmpty() || trimmedLine.startsWith("#")) continue
-
-      // Skip common CSV header rows
-      val lower = trimmedLine.lowercase()
-      if (
-        (lower.contains("phone") || lower.contains("number") || lower.contains("mobile")) &&
-          !trimmedLine.any { it.isDigit() }
+    for (chunk in primaryChunks) {
+      val lower = chunk.lowercase()
+      if ((lower.contains("phone") || lower.contains("number") || lower.contains("mobile")) &&
+        !chunk.any { it.isDigit() }
       ) {
         continue
       }
 
-      // Split CSV / TSV / semicolon-delimited columns
-      val columns =
-        trimmedLine
-          .split(',', ';', '\t')
-          .map { it.trim().trim('"', '\'') }
-          .filter { it.isNotEmpty() }
+      // If a single line contains multiple phone-like tokens separated by spaces
+      // (e.g., "03001234567 03017654321" or "+923001234567 +923017654321"), split them!
+      val spaceTokens = chunk.split(Regex("\\s+")).filter { it.isNotBlank() }
+      val multiStandaloneNumbers =
+        spaceTokens.size > 1 && spaceTokens.all { tok -> tok.count { it.isDigit() } >= 7 }
 
-      if (columns.isEmpty()) continue
-
-      if (columns.size == 1) {
-        val raw = columns[0]
-        results.add(
-          ParsedImportRow(
-            rawInput = raw,
-            label = "",
-            validation = validateAndNormalize(raw, defaultCountryCode),
-          )
-        )
-      } else {
-        // Identify which column looks like a phone number vs label, or process multiple phone columns
-        val phoneColumns = columns.filter { col -> col.count { it.isDigit() } >= 5 }
-        val labelColumns = columns.filter { col -> col.count { it.isDigit() } < 5 }
-        val inferredLabel = labelColumns.firstOrNull().orEmpty()
-
-        if (phoneColumns.isNotEmpty()) {
-          for (phoneCol in phoneColumns) {
-            results.add(
-              ParsedImportRow(
-                rawInput = phoneCol,
-                label = inferredLabel,
-                validation = validateAndNormalize(phoneCol, defaultCountryCode),
-              )
-            )
-          }
-        } else {
-          // Treat first column as invalid phone candidate so user sees why it failed validation
+      if (multiStandaloneNumbers) {
+        for (tok in spaceTokens) {
           results.add(
             ParsedImportRow(
-              rawInput = columns[0],
-              label = columns.getOrElse(1) { "" },
-              validation = validateAndNormalize(columns[0], defaultCountryCode),
+              rawInput = tok,
+              label = "",
+              validation = validateAndNormalize(tok, defaultCountryCode),
             )
           )
         }
+      } else {
+        results.add(
+          ParsedImportRow(
+            rawInput = chunk,
+            label = "",
+            validation = validateAndNormalize(chunk, defaultCountryCode),
+          )
+        )
       }
     }
     return results

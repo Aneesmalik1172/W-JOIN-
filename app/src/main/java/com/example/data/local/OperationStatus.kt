@@ -2,27 +2,29 @@ package com.example.data.local
 
 enum class OperationStatus(val displayName: String) {
   PENDING("Pending"),
-  CONTACT_NOT_FOUND("Contact Not Found"),
-  AWAITING_CONFIRMATION("Awaiting Confirmation"),
-  SUCCESSFULLY_ADDED("Successfully Added"),
-  INVITATION_REQUIRED("Invitation Required"),
+  SELECTED("Selected"),
+  ADDED("Added"),
+  NOT_FOUND("Not Found"),
   FAILED("Failed"),
   SKIPPED("Skipped");
 
   val isSuccessful: Boolean
-    get() = this == SUCCESSFULLY_ADDED
-
-  val isFailureBucket: Boolean
-    get() = this == CONTACT_NOT_FOUND || this == FAILED || this == INVITATION_REQUIRED
+    get() = this == ADDED || this == SELECTED
 }
 
-enum class SessionState(val displayName: String) {
-  IDLE("Idle"),
-  RUNNING("Running"),
-  PAUSED("Paused"),
-  AWAITING_GROUP_CONFIRM("Awaiting Group Confirmation"),
-  AWAITING_MEMBER_CONFIRM("Awaiting Member Confirmation"),
-  COMPLETED("Completed"),
-  INTERRUPTED("Interrupted"),
-  STOPPED("Stopped"),
+enum class AutomationStep(val label: String) {
+  IDLE("Ready to Start"),
+  LAUNCHING_WHATSAPP("Opening WhatsApp..."),
+  CLICK_HOME_SEARCH("Tapping Search on WhatsApp..."),
+  TYPE_GROUP_NAME("Searching Target Group..."),
+  OPEN_GROUP_CHAT("Opening Group Chat..."),
+  OPEN_GROUP_INFO("Opening Group Settings..."),
+  CLICK_ADD_MEMBERS("Tapping Add Members..."),
+  OPEN_MEMBER_SEARCH("Opening Member Search..."),
+  TYPE_MEMBER_NUMBER("Entering Number..."),
+  SELECT_MEMBER_CIRCLE("Selecting Contact..."),
+  CLICK_CONFIRM_ADD("Confirming Add Members..."),
+  COMPLETED("All Done!"),
+  STOPPED("Stopped (Resume Ready)"),
+  ERROR("Stopped · Check Message"),
 }
