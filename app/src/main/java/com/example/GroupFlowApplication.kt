@@ -20,12 +20,13 @@ class GroupFlowApplication : Application() {
   val preferencesRepository: UserPreferencesRepository by lazy { UserPreferencesRepository(this) }
   val connectivityObserver: ConnectivityObserver by lazy { ConnectivityObserver(this) }
   val automationController: AutomationController by lazy {
-    AutomationController(this, repository)
+    AutomationController(this, repository, preferencesRepository)
   }
 
   override fun onCreate() {
     super.onCreate()
     appScope.launch {
+      preferencesRepository.ensureUserIdentityInitialized()
       repository.markPausedOnStartupIfNeeded()
       automationController.hydrateFromDatabase()
     }

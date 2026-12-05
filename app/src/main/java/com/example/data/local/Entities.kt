@@ -60,3 +60,11 @@ data class OperationSessionEntity(
   val statusMessage: String = "Ready to start",
   val updatedAt: Long = System.currentTimeMillis(),
 )
+
+@Entity(tableName = "redeemed_keys")
+data class RedeemedKeyEntity(
+  @PrimaryKey val keyToken: String,
+  val grantedCredits: Int,
+  val grantedPro: Boolean,
+  val redeemedAt: Long = System.currentTimeMillis(),
+)

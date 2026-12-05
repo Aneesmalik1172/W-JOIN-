@@ -44,8 +44,8 @@ class ExampleRobolectricTest {
   @Test
   fun `app name and developer credit match specification`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    assertEquals("GroupFlow Admin", context.getString(R.string.app_name))
-    assertEquals("Developed by Mr AM ♥♥️".replace("♥♥️", "♥️"), context.getString(R.string.developer_credit))
+    assertEquals("W JOIN", context.getString(R.string.app_name))
+    assertEquals("Developed by Mr AM ♥️", context.getString(R.string.developer_credit))
   }
 
   @Test
@@ -87,5 +87,67 @@ class ExampleRobolectricTest {
     assertTrue(repo.allPhoneEntries.first().isEmpty())
     assertTrue(repo.allOperationLogs.first().isEmpty())
     assertNull(repo.getTargetGroup())
+  }
+
+  @Test
+  fun `automation controller clamps speed and separates resume vs restart`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val controller = com.example.service.AutomationController(context, repo)
+
+    controller.setStepDelayMs(50L)
+    assertEquals(150L, controller.stepDelayMs.value)
+
+    controller.setStepDelayMs(350L)
+    assertEquals(350L, controller.stepDelayMs.value)
+
+    repo.pasteAndArrangeNumbers("+923001112233\n+923004445566", "+92")
+    val entries = repo.getPendingValidEntries()
+    repo.markEntryOutcome(entries[0], "Test Group", OperationStatus.SELECTED, "Selected")
+    val remainingBeforeResume = repo.getPendingValidEntries()
+    assertEquals(1, remainingBeforeResume.size)
+    assertEquals(2, remainingBeforeResume.first().orderIndex)
+
+    repo.resetAllToPending()
+    val resetEntries = repo.getPendingValidEntries()
+    assertEquals(2, resetEntries.size)
+    assertEquals(1, resetEntries.first().orderIndex)
+  }
+
+  @Test
+  fun `uid keys, global keys, one-time redemption, pro flag, and admin password work offline`() = runTest {
+    val uidA = com.example.domain.CreditKeyEngine.generateUniqueUid()
+    val uidB = com.example.domain.CreditKeyEngine.generateUniqueUid()
+    assertTrue(uidA != uidB)
+    assertTrue(uidA.startsWith("WJ-"))
+
+    // Admin password check
+    assertTrue(com.example.domain.CreditKeyEngine.verifyAdminPassword("aneesmalik1172"))
+    assertTrue(!com.example.domain.CreditKeyEngine.verifyAdminPassword("wrongpass"))
+
+    // UID-bound key with Pro
+    val keyForA1 = com.example.domain.CreditKeyEngine.generateKey(uidA, credits = 60, isPro = true)
+    val keyForA2 = com.example.domain.CreditKeyEngine.generateKey(uidA, credits = 60, isPro = true)
+    assertTrue(keyForA1 != keyForA2) // Unique per generation
+
+    val decodedOnA = com.example.domain.CreditKeyEngine.verifyAndDecodeKey(keyForA1, uidA)
+    assertTrue(decodedOnA is com.example.domain.KeyDecodeResult.Valid)
+    val validA = decodedOnA as com.example.domain.KeyDecodeResult.Valid
+    assertEquals(60, validA.credits)
+    assertTrue(validA.isPro)
+
+    // Rejected on uidB
+    val decodedOnB = com.example.domain.CreditKeyEngine.verifyAndDecodeKey(keyForA1, uidB)
+    assertTrue(decodedOnB is com.example.domain.KeyDecodeResult.Invalid)
+
+    // Universal key works on both uidA and uidB
+    val globalKey = com.example.domain.CreditKeyEngine.generateKey(null, credits = 100, isPro = false)
+    val globalOnB = com.example.domain.CreditKeyEngine.verifyAndDecodeKey(globalKey, uidB)
+    assertTrue(globalOnB is com.example.domain.KeyDecodeResult.Valid)
+    assertEquals(100, (globalOnB as com.example.domain.KeyDecodeResult.Valid).credits)
+
+    // One-time redemption check in Room
+    assertTrue(!repo.isKeyRedeemed(validA.normalizedKey))
+    repo.markKeyRedeemed(validA.normalizedKey, validA.credits, validA.isPro)
+    assertTrue(repo.isKeyRedeemed(validA.normalizedKey))
   }
 }

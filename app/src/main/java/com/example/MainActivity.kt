@@ -9,6 +9,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -21,7 +25,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -31,6 +37,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.MainViewModel
+import com.example.ui.components.WJoinStartupSplash
 import com.example.ui.screens.SimpleHomeScreen
 import com.example.ui.theme.GroupFlowTheme
 
@@ -38,16 +45,17 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
-    setContent { GroupFlowSimpleApp() }
+    setContent { WJoinApp() }
   }
 }
 
 @Composable
-fun GroupFlowSimpleApp(viewModel: MainViewModel = viewModel()) {
+fun WJoinApp(viewModel: MainViewModel = viewModel()) {
   val context = LocalContext.current
   val lifecycleOwner = LocalLifecycleOwner.current
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   val snackbarHostState = remember { SnackbarHostState() }
+  var showSplash by remember { mutableStateOf(true) }
 
   val notificationPermissionLauncher =
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -74,28 +82,44 @@ fun GroupFlowSimpleApp(viewModel: MainViewModel = viewModel()) {
   }
 
   GroupFlowTheme(darkTheme = uiState.settings.darkThemeEnabled) {
-    Scaffold(
-      modifier = Modifier.fillMaxSize(),
-      containerColor = MaterialTheme.colorScheme.background,
-      contentWindowInsets = WindowInsets.safeDrawing,
-      snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-    ) { innerPadding ->
-      SimpleHomeScreen(
-        uiState = uiState,
-        onArrangeNumbers = { raw, cc -> viewModel.arrangePastedNumbers(raw, cc) },
-        onImportUri = viewModel::importFromFile,
-        onSaveGroupName = viewModel::saveTargetGroup,
-        onStartOrResume = viewModel::startOrResumeAutomation,
-        onStop = viewModel::stopAutomation,
-        onDeleteNumber = viewModel::deleteNumber,
-        onResetAllPending = viewModel::resetAllPending,
-        onClearAllNumbers = viewModel::clearAllNumbers,
-        onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
-        onOpenOverlaySettings = viewModel::openOverlaySettings,
-        onPreferredPackageChange = viewModel::updatePreferredPackage,
-        onWipeAllLocalData = viewModel::wipeAllLocalData,
-        modifier = Modifier.padding(innerPadding),
-      )
+    Box(modifier = Modifier.fillMaxSize()) {
+      Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+      ) { innerPadding ->
+        SimpleHomeScreen(
+          uiState = uiState,
+          onArrangeNumbers = { raw, cc -> viewModel.arrangePastedNumbers(raw, cc) },
+          onImportUri = viewModel::importFromFile,
+          onSaveGroupName = viewModel::saveTargetGroup,
+          onStartFromBeginning = viewModel::startFromBeginning,
+          onResumeFromPaused = viewModel::resumeFromPaused,
+          onStop = viewModel::stopAutomation,
+          onStepDelayChange = viewModel::updateStepDelayMs,
+          onRedeemKey = viewModel::redeemCreditKey,
+          onOpenWhatsAppSupport = viewModel::openWhatsAppSupport,
+          onSaveSupportWhatsApp = viewModel::updateSupportWhatsAppNumber,
+          onDeleteNumber = viewModel::deleteNumber,
+          onResetAllPending = viewModel::resetAllPending,
+          onClearAllNumbers = viewModel::clearAllNumbers,
+          onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+          onOpenOverlaySettings = viewModel::openOverlaySettings,
+          onOpenAppInfoSettings = viewModel::openAppInfoSettings,
+          onPreferredPackageChange = viewModel::updatePreferredPackage,
+          onWipeAllLocalData = viewModel::wipeAllLocalData,
+          modifier = Modifier.padding(innerPadding),
+        )
+      }
+
+      AnimatedVisibility(
+        visible = showSplash,
+        enter = fadeIn(),
+        exit = fadeOut(),
+      ) {
+        WJoinStartupSplash(onFinished = { showSplash = false })
+      }
     }
   }
 }

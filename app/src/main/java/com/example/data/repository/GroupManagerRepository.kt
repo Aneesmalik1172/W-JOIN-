@@ -23,6 +23,7 @@ class GroupManagerRepository(private val db: AppDatabase) {
   private val groupDao = db.targetGroupDao()
   private val logDao = db.operationLogDao()
   private val sessionDao = db.operationSessionDao()
+  private val redeemedKeyDao = db.redeemedKeyDao()
 
   val allPhoneEntries: Flow<List<PhoneEntryEntity>> = phoneDao.observeAll()
   val targetGroup: Flow<TargetGroupEntity?> = groupDao.observeTargetGroup()
@@ -144,9 +145,11 @@ class GroupManagerRepository(private val db: AppDatabase) {
     }
   }
 
-  suspend fun commitAllSelectedAsAdded(groupTitle: String) {
+  suspend fun getSelectedEntries(): List<PhoneEntryEntity> = phoneDao.getSelectedEntries()
+
+  suspend fun commitAllSelectedAsAdded(groupTitle: String): Int {
     val now = System.currentTimeMillis()
-    db.withTransaction {
+    return db.withTransaction {
       val selected = phoneDao.getSelectedEntries()
       phoneDao.markAllSelectedAsAdded(now)
       for (entry in selected) {
@@ -160,6 +163,7 @@ class GroupManagerRepository(private val db: AppDatabase) {
           )
         )
       }
+      selected.size
     }
   }
 
@@ -176,6 +180,18 @@ class GroupManagerRepository(private val db: AppDatabase) {
         )
       )
     }
+  }
+
+  suspend fun isKeyRedeemed(keyToken: String): Boolean = redeemedKeyDao.isKeyRedeemed(keyToken)
+
+  suspend fun markKeyRedeemed(keyToken: String, grantedCredits: Int, grantedPro: Boolean) {
+    redeemedKeyDao.insert(
+      com.example.data.local.RedeemedKeyEntity(
+        keyToken = keyToken,
+        grantedCredits = grantedCredits,
+        grantedPro = grantedPro,
+      )
+    )
   }
 
   suspend fun wipeAllLocalData() {

@@ -40,7 +40,9 @@ data class MainUiState(
   val isOverlayEnabled: Boolean = false,
 ) {
   val totalCount: Int get() = phoneEntries.size
+  val validCount: Int get() = phoneEntries.count { it.isValid }
   val pendingCount: Int get() = phoneEntries.count { it.isValid && it.status == OperationStatus.PENDING }
+  val selectedCount: Int get() = phoneEntries.count { it.status == OperationStatus.SELECTED }
   val addedCount: Int get() = phoneEntries.count { it.status == OperationStatus.ADDED }
   val failedCount: Int
     get() =
@@ -56,7 +58,8 @@ data class MainUiState(
       !automation.isRunning &&
         (automation.step == AutomationStep.STOPPED ||
           automation.step == AutomationStep.ERROR ||
-          (phoneEntries.any { it.status != OperationStatus.PENDING } && pendingCount > 0))
+          (phoneEntries.any { it.status != OperationStatus.PENDING } &&
+            (pendingCount > 0 || selectedCount > 0)))
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -146,16 +149,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       val text =
         withContext(Dispatchers.IO) {
           runCatching {
-              app.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+              com.example.domain.FileNumberImporter.extractTextFromUri(app, uri)
             }
             .getOrNull()
         }
       if (text.isNullOrBlank()) {
-        _events.emit("Selected file is empty or unreadable")
+        _events.emit("Selected file (TXT/CSV/PDF) is empty or unreadable")
         return@launch
       }
       val res = repo.pasteAndArrangeNumbers(text, countryCode, replaceExisting = false)
-      _events.emit("Imported & arranged ${res.addedValidCount} valid number(s)")
+      _events.emit(
+        "Imported & arranged ${res.addedValidCount} valid number(s)" +
+          (if (res.duplicateSkippedCount > 0) " · ${res.duplicateSkippedCount} duplicates skipped" else "")
+      )
     }
   }
 
@@ -171,59 +177,138 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun startOrResumeAutomation(groupNameInput: String) {
+  private fun validatePreconditions(groupNameInput: String): Pair<String, String>? {
     refreshPermissionsAndSystem()
     val state = uiState.value
 
     if (!state.whatsAppStatus.isInstalled) {
       viewModelScope.launch { _events.emit("Official WhatsApp is not installed on this device.") }
-      return
+      return null
     }
     if (!state.isAccessibilityEnabled) {
       viewModelScope.launch {
-        _events.emit("Enable Accessibility Service first so the app can auto-click in WhatsApp.")
+        _events.emit("Enable Accessibility Service first so W JOIN can auto-click in WhatsApp.")
       }
-      return
+      return null
     }
     if (!state.networkStatus.isOnline) {
       viewModelScope.launch {
         _events.emit("Device is offline. WhatsApp needs internet to search & add members.")
       }
-      return
+      return null
     }
 
     val groupName = groupNameInput.trim().ifBlank { state.targetGroup?.groupTitle.orEmpty() }
     if (groupName.isBlank()) {
       viewModelScope.launch { _events.emit("Enter the WhatsApp group name first.") }
+      return null
+    }
+    val pkg =
+      state.whatsAppStatus.selectedPackage?.packageName ?: state.settings.preferredWhatsAppPackage
+    return groupName to pkg
+  }
+
+  fun startFromBeginning(groupNameInput: String) {
+    val validated = validatePreconditions(groupNameInput) ?: return
+    val state = uiState.value
+    if (state.validCount == 0) {
+      viewModelScope.launch { _events.emit("Paste or import valid numbers first.") }
       return
     }
-    if (state.pendingCount == 0) {
+    if (state.settings.creditsBalance <= 0) {
       viewModelScope.launch {
-        _events.emit("No pending valid numbers. Paste numbers or tap Reset Pending.")
+        _events.emit("0 credits left. Open Settings to redeem a key or message Support.")
       }
       return
     }
+    val (groupName, pkg) = validated
+    viewModelScope.launch {
+      repo.saveTargetGroup(groupName, pkg)
+      val result = controller.startFromBeginning(groupTitle = groupName, packageName = pkg)
+      result.onFailure { err -> _events.emit(err.message ?: "Unable to start automation") }
+    }
+  }
 
-    val pkg =
-      state.whatsAppStatus.selectedPackage?.packageName ?: state.settings.preferredWhatsAppPackage
-
+  fun resumeFromPaused(groupNameInput: String) {
+    val validated = validatePreconditions(groupNameInput) ?: return
+    val state = uiState.value
+    if (state.pendingCount == 0 && state.selectedCount == 0) {
+      viewModelScope.launch {
+        _events.emit("No pending numbers left to resume. Tap Restart #1 to run again.")
+      }
+      return
+    }
+    if (state.settings.creditsBalance <= 0 && state.selectedCount == 0) {
+      viewModelScope.launch {
+        _events.emit("0 credits left. Open Settings to redeem a key or message Support.")
+      }
+      return
+    }
+    val (groupName, pkg) = validated
     viewModelScope.launch {
       repo.saveTargetGroup(groupName, pkg)
       val result =
-        controller.startOrResume(
-          groupTitle = groupName,
-          packageName = pkg,
-          resumeFromSaved = state.isPausedMidQueue,
-        )
-      result.onFailure { err ->
-        _events.emit(err.message ?: "Unable to start automation")
+        controller.resumeFromPaused(groupTitleOverride = groupName, packageNameOverride = pkg)
+      result.onFailure { err -> _events.emit(err.message ?: "Unable to resume automation") }
+    }
+  }
+
+  fun redeemCreditKey(rawKey: String) {
+    if (rawKey.isBlank()) {
+      viewModelScope.launch { _events.emit("Paste a valid W JOIN key first.") }
+      return
+    }
+    viewModelScope.launch {
+      val uid = prefs.getUserUid()
+      when (val decoded = com.example.domain.CreditKeyEngine.verifyAndDecodeKey(rawKey, uid)) {
+        is com.example.domain.KeyDecodeResult.Invalid -> {
+          _events.emit(decoded.reason)
+        }
+        is com.example.domain.KeyDecodeResult.Valid -> {
+          if (repo.isKeyRedeemed(decoded.normalizedKey)) {
+            _events.emit("This key has already been used on this device.")
+            return@launch
+          }
+          repo.markKeyRedeemed(decoded.normalizedKey, decoded.credits, decoded.isPro)
+          val (newCredits, nowPro) = prefs.addCreditsAndPro(decoded.credits, decoded.isPro)
+          val proTag = if (decoded.isPro && nowPro) " · PRO Member Unlocked!" else ""
+          _events.emit("+${decoded.credits} credits added! Balance: $newCredits$proTag")
+        }
       }
     }
+  }
+
+  fun openWhatsAppSupport() {
+    val state = uiState.value
+    val supportNum =
+      state.settings.supportWhatsAppNumber.ifBlank {
+        app.getString(com.example.R.string.support_whatsapp_number)
+      }
+    val uid = state.settings.userUid.ifBlank { "Pending" }
+    val opened =
+      WhatsAppDetector.openWhatsAppSupportChat(
+        context = app,
+        supportNumber = supportNum,
+        preferredPackage = state.settings.preferredWhatsAppPackage,
+        userUid = uid,
+        creditsBalance = state.settings.creditsBalance,
+      )
+    if (!opened) {
+      viewModelScope.launch { _events.emit("Install official WhatsApp to message Support.") }
+    }
+  }
+
+  fun updateSupportWhatsAppNumber(number: String) {
+    viewModelScope.launch { prefs.setSupportWhatsAppNumber(number) }
   }
 
   fun stopAutomation() {
     controller.stopAutomation(byUser = true)
     FloatingControlService.dismiss(app)
+  }
+
+  fun updateStepDelayMs(delayMs: Long) {
+    controller.setStepDelayMs(delayMs)
   }
 
   fun deleteNumber(id: Long) {
@@ -261,6 +346,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun openOverlaySettings() {
     WhatsAppDetector.openOverlaySettings(app)
+  }
+
+  fun openAppInfoSettings() {
+    WhatsAppDetector.openAppInfoSettings(app)
   }
 
   fun wipeAllLocalData() {

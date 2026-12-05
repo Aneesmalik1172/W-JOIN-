@@ -81,6 +81,18 @@ object WhatsAppDetector {
     }
   }
 
+  fun bringWhatsAppToFront(context: Context, packageName: String): Boolean {
+    val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+    // Omit CLEAR_TOP so an already-open Add Members or Group Chat screen is preserved on Resume
+    intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
+    return try {
+      context.startActivity(intent)
+      true
+    } catch (_: Exception) {
+      false
+    }
+  }
+
   fun isAccessibilityServiceEnabled(context: Context): Boolean {
     val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
     val expected = ComponentName(context, WhatsAppAccessibilityService::class.java)
@@ -114,6 +126,16 @@ object WhatsAppDetector {
     runCatching { context.startActivity(intent) }
   }
 
+  fun openAppInfoSettings(context: Context) {
+    val intent =
+      Intent(
+          Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+          Uri.fromParts("package", context.packageName, null),
+        )
+        .apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+    runCatching { context.startActivity(intent) }
+  }
+
   fun canDrawOverlays(context: Context): Boolean {
     return Settings.canDrawOverlays(context)
   }
@@ -141,5 +163,41 @@ object WhatsAppDetector {
       }
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     runCatching { context.startActivity(intent) }
+  }
+
+  fun openWhatsAppSupportChat(
+    context: Context,
+    supportNumber: String,
+    preferredPackage: String,
+    userUid: String,
+    creditsBalance: Int,
+  ): Boolean {
+    val message =
+      "Hello Admin, my W JOIN UID is $userUid (Credits: $creditsBalance). I want to request credits / PRO key."
+    val digits = supportNumber.filter { it.isDigit() }
+    val installedPkg =
+      inspectInstalledWhatsApp(context, preferredPackage).selectedPackage?.packageName
+
+    if (digits.isNotEmpty()) {
+      val uri = Uri.parse("https://wa.me/$digits?text=${Uri.encode(message)}")
+      val directIntent =
+        Intent(Intent.ACTION_VIEW, uri).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          if (installedPkg != null) setPackage(installedPkg)
+        }
+      if (runCatching { context.startActivity(directIntent) }.isSuccess) return true
+    }
+
+    if (installedPkg != null) {
+      val shareIntent =
+        Intent(Intent.ACTION_SEND).apply {
+          type = "text/plain"
+          setPackage(installedPkg)
+          putExtra(Intent.EXTRA_TEXT, message)
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      if (runCatching { context.startActivity(shareIntent) }.isSuccess) return true
+    }
+    return false
   }
 }

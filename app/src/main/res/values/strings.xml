@@ -1,9 +1,10 @@
 <resources>
-    <string name="app_name">GroupFlow Admin</string>
+    <string name="app_name">W JOIN</string>
     <string name="developer_credit">Developed by Mr AM ♥️</string>
-    <string name="accessibility_service_label">GroupFlow WhatsApp Auto Adder</string>
-    <string name="accessibility_service_description">Automates searching your selected WhatsApp group, opening Add Members, typing each number from your local queue, selecting the contact, and confirming when you press Start. Only active during user-started sessions.</string>
+    <string name="accessibility_service_label">W JOIN Auto Adder</string>
+    <string name="accessibility_service_description">Automates searching your selected WhatsApp group, opening Add Members, typing each number from your local queue, selecting the contact circle, and confirming when you press Start. Only active during user-started sessions.</string>
     <string name="notif_channel_id">groupflow_auto_channel</string>
-    <string name="notif_channel_name">GroupFlow Automation</string>
+    <string name="notif_channel_name">W JOIN Automation</string>
     <string name="notif_channel_desc">Shows live status and Stop/Resume controls during automated WhatsApp group additions.</string>
+    <string name="support_whatsapp_number" translatable="false"></string>
 </resources>

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "GroupFlow Admin"
+rootProject.name = "W JOIN"
 
 include(":app")

@@ -14,11 +14,13 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -26,6 +28,7 @@ import com.example.GroupFlowApplication
 import com.example.MainActivity
 import com.example.R
 import com.example.data.local.AutomationStep
+import com.example.data.preferences.UserPreferencesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,10 +40,18 @@ class FloatingControlService : Service() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
   private var windowManager: WindowManager? = null
+  private var overlayParams: WindowManager.LayoutParams? = null
   private var overlayRoot: LinearLayout? = null
   private var statusLabel: TextView? = null
-  private var actionButton: Button? = null
+  private var speedToggleButton: Button? = null
+  private var primaryButton: Button? = null
+  private var restartButton: Button? = null
   private var closeButton: Button? = null
+  private var speedPanel: LinearLayout? = null
+  private var customSpeedRow: LinearLayout? = null
+  private var customSpeedInput: EditText? = null
+  private var isSpeedPanelVisible = false
+  private var isCustomEditOpen = false
 
   private val controller: AutomationController
     get() = (application as GroupFlowApplication).automationController
@@ -61,12 +72,9 @@ class FloatingControlService : Service() {
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
-      ACTION_STOP -> {
-        controller.stopAutomation(byUser = true)
-      }
-      ACTION_RESUME -> {
-        controller.resumeFromOverlay()
-      }
+      ACTION_STOP -> controller.stopAutomation(byUser = true)
+      ACTION_RESUME -> controller.resumeFromOverlay()
+      ACTION_RESTART -> controller.restartFromOverlay()
       ACTION_DISMISS -> {
         removeOverlay()
         stopForegroundAndSelf()
@@ -91,59 +99,80 @@ class FloatingControlService : Service() {
     if (!Settings.canDrawOverlays(this)) return
 
     val density = resources.displayMetrics.density
-    val padH = (12 * density).toInt()
+    val padH = (10 * density).toInt()
     val padV = (8 * density).toInt()
 
-    val container =
+    val rootContainer =
       LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
+        orientation = LinearLayout.VERTICAL
         setPadding(padH, padV, padH, padV)
         background =
           GradientDrawable().apply {
-            setColor(Color.parseColor("#EE101917"))
-            cornerRadius = 24 * density
+            setColor(Color.parseColor("#F2101917"))
+            cornerRadius = 20 * density
             setStroke((1.5f * density).toInt(), Color.parseColor("#25D366"))
           }
         elevation = 12 * density
       }
 
+    val topRow =
+      LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+      }
+
     val infoText =
       TextView(this).apply {
         setTextColor(Color.parseColor("#F1F7F4"))
-        textSize = 12.5f
+        textSize = 11.5f
         maxLines = 2
-        setPadding(0, 0, (10 * density).toInt(), 0)
-        text = "GroupFlow Active"
+        setPadding(0, 0, (8 * density).toInt(), 0)
+        text = "GroupFlow"
+      }
+
+    val speedBtn =
+      makePillButton(
+        label = formatSpeedLabel(controller.stepDelayMs.value),
+        bgHex = "#1E2D28",
+        textHex = "#5EEAD4",
+        density = density,
+      ) {
+        isSpeedPanelVisible = !isSpeedPanelVisible
+        if (!isSpeedPanelVisible) {
+          isCustomEditOpen = false
+          customSpeedRow?.visibility = View.GONE
+          setOverlayFocusable(false)
+        }
+        speedPanel?.visibility = if (isSpeedPanelVisible) View.VISIBLE else View.GONE
       }
 
     val primaryBtn =
-      Button(this).apply {
-        text = "STOP"
-        textSize = 12f
-        setTextColor(Color.WHITE)
-        minHeight = (36 * density).toInt()
-        minimumHeight = (36 * density).toInt()
-        setPadding((12 * density).toInt(), 0, (12 * density).toInt(), 0)
-        background =
-          GradientDrawable().apply {
-            setColor(Color.parseColor("#F43F5E"))
-            cornerRadius = 18 * density
-          }
-        setOnClickListener {
-          val cur = controller.state.value
-          if (cur.isRunning) {
-            controller.stopAutomation(byUser = true)
-          } else if (cur.step == AutomationStep.STOPPED || cur.step == AutomationStep.ERROR) {
-            controller.resumeFromOverlay()
-          } else {
-            val openApp =
-              Intent(this@FloatingControlService, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-              }
-            startActivity(openApp)
-          }
+      makePillButton(
+        label = "STOP",
+        bgHex = "#F43F5E",
+        textHex = "#FFFFFF",
+        density = density,
+      ) {
+        val cur = controller.state.value
+        if (cur.isRunning) {
+          controller.stopAutomation(byUser = true)
+        } else if (cur.step == AutomationStep.STOPPED || cur.step == AutomationStep.ERROR) {
+          controller.resumeFromOverlay()
+        } else {
+          openMainApp()
         }
+      }
+
+    val restartBtn =
+      makePillButton(
+        label = "Restart #1",
+        bgHex = "#0EA5E9",
+        textHex = "#FFFFFF",
+        density = density,
+      ) {
+        controller.restartFromOverlay()
+      }.apply {
+        visibility = View.GONE
       }
 
     val dismissBtn =
@@ -151,11 +180,11 @@ class FloatingControlService : Service() {
         text = "✕"
         textSize = 12f
         setTextColor(Color.parseColor("#97ACA3"))
-        minWidth = (34 * density).toInt()
-        minimumWidth = (34 * density).toInt()
-        minHeight = (34 * density).toInt()
-        minimumHeight = (34 * density).toInt()
-        setPadding((6 * density).toInt(), 0, (6 * density).toInt(), 0)
+        minWidth = (30 * density).toInt()
+        minimumWidth = (30 * density).toInt()
+        minHeight = (32 * density).toInt()
+        minimumHeight = (32 * density).toInt()
+        setPadding((4 * density).toInt(), 0, (4 * density).toInt(), 0)
         background = null
         visibility = View.GONE
         setOnClickListener {
@@ -164,9 +193,97 @@ class FloatingControlService : Service() {
         }
       }
 
-    container.addView(infoText)
-    container.addView(primaryBtn)
-    container.addView(dismissBtn)
+    topRow.addView(infoText)
+    topRow.addView(speedBtn, marginEndParams(density, 6))
+    topRow.addView(primaryBtn, marginEndParams(density, 6))
+    topRow.addView(restartBtn, marginEndParams(density, 4))
+    topRow.addView(dismissBtn)
+
+    // Speed Preset + Custom Panel (Row 2)
+    val speedContainer =
+      LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        setPadding(0, (8 * density).toInt(), 0, 0)
+      }
+
+    val presetRow =
+      LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+      }
+
+    val presets = listOf("0.15s" to 150L, "0.35s" to 350L, "0.65s" to 650L, "1.2s" to 1200L)
+    presets.forEach { (label, ms) ->
+      presetRow.addView(
+        makePillButton(label, "#182622", "#E2F1EA", density) {
+          controller.setStepDelayMs(ms)
+        },
+        marginEndParams(density, 4),
+      )
+    }
+
+    presetRow.addView(
+      makePillButton("Edit", "#243B34", "#25D366", density) {
+        isCustomEditOpen = !isCustomEditOpen
+        customSpeedRow?.visibility = if (isCustomEditOpen) View.VISIBLE else View.GONE
+        if (isCustomEditOpen) {
+          customSpeedInput?.setText(controller.stepDelayMs.value.toString())
+          setOverlayFocusable(true)
+          customSpeedInput?.requestFocus()
+        } else {
+          setOverlayFocusable(false)
+        }
+      }
+    )
+
+    val customRow =
+      LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        visibility = View.GONE
+        setPadding(0, (6 * density).toInt(), 0, 0)
+      }
+
+    val customEdit =
+      EditText(this).apply {
+        hint = "ms (>=150)"
+        inputType = InputType.TYPE_CLASS_NUMBER
+        textSize = 12f
+        setTextColor(Color.WHITE)
+        setHintTextColor(Color.parseColor("#8FA39A"))
+        minWidth = (92 * density).toInt()
+        setPadding((8 * density).toInt(), (4 * density).toInt(), (8 * density).toInt(), (4 * density).toInt())
+        background =
+          GradientDrawable().apply {
+            setColor(Color.parseColor("#182622"))
+            cornerRadius = 10 * density
+            setStroke((1 * density).toInt(), Color.parseColor("#2DD4BF"))
+          }
+      }
+
+    val applyCustomBtn =
+      makePillButton("Set ms", "#25D366", "#052E16", density) {
+        val raw = customEdit.text?.toString()?.trim()?.toLongOrNull()
+        val targetMs =
+          (raw ?: controller.stepDelayMs.value).coerceIn(
+            UserPreferencesRepository.MIN_STEP_DELAY_MS,
+            UserPreferencesRepository.MAX_STEP_DELAY_MS,
+          )
+        controller.setStepDelayMs(targetMs)
+        isCustomEditOpen = false
+        customRow.visibility = View.GONE
+        setOverlayFocusable(false)
+      }
+
+    customRow.addView(customEdit, marginEndParams(density, 6))
+    customRow.addView(applyCustomBtn)
+
+    speedContainer.addView(presetRow)
+    speedContainer.addView(customRow)
+
+    rootContainer.addView(topRow)
+    rootContainer.addView(speedContainer)
 
     val layoutType =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -186,16 +303,15 @@ class FloatingControlService : Service() {
         )
         .apply {
           gravity = Gravity.TOP or Gravity.END
-          x = (16 * density).toInt()
-          y = (140 * density).toInt()
+          x = (12 * density).toInt()
+          y = (128 * density).toInt()
         }
 
-    // Draggable floating pill
     var initialX = 0
     var initialY = 0
     var touchX = 0f
     var touchY = 0f
-    container.setOnTouchListener { _, event ->
+    rootContainer.setOnTouchListener { _, event ->
       when (event.action) {
         MotionEvent.ACTION_DOWN -> {
           initialX = params.x
@@ -207,7 +323,7 @@ class FloatingControlService : Service() {
         MotionEvent.ACTION_MOVE -> {
           params.x = initialX - (event.rawX - touchX).toInt()
           params.y = initialY + (event.rawY - touchY).toInt()
-          runCatching { windowManager?.updateViewLayout(container, params) }
+          runCatching { windowManager?.updateViewLayout(rootContainer, params) }
           true
         }
         else -> false
@@ -215,12 +331,76 @@ class FloatingControlService : Service() {
     }
 
     runCatching {
-      windowManager?.addView(container, params)
-      overlayRoot = container
+      windowManager?.addView(rootContainer, params)
+      overlayParams = params
+      overlayRoot = rootContainer
       statusLabel = infoText
-      actionButton = primaryBtn
+      speedToggleButton = speedBtn
+      primaryButton = primaryBtn
+      restartButton = restartBtn
       closeButton = dismissBtn
+      speedPanel = speedContainer
+      customSpeedRow = customRow
+      customSpeedInput = customEdit
     }
+  }
+
+  private fun setOverlayFocusable(focusable: Boolean) {
+    val root = overlayRoot ?: return
+    val params = overlayParams ?: return
+    params.flags =
+      if (focusable) {
+        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+      } else {
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+          WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+      }
+    runCatching { windowManager?.updateViewLayout(root, params) }
+  }
+
+  private fun makePillButton(
+    label: String,
+    bgHex: String,
+    textHex: String,
+    density: Float,
+    onClick: () -> Unit,
+  ): Button {
+    return Button(this).apply {
+      text = label
+      textSize = 11f
+      isAllCaps = false
+      setTextColor(Color.parseColor(textHex))
+      minWidth = (44 * density).toInt()
+      minimumWidth = (44 * density).toInt()
+      minHeight = (32 * density).toInt()
+      minimumHeight = (32 * density).toInt()
+      setPadding((9 * density).toInt(), (2 * density).toInt(), (9 * density).toInt(), (2 * density).toInt())
+      background =
+        GradientDrawable().apply {
+          setColor(Color.parseColor(bgHex))
+          cornerRadius = 16 * density
+        }
+      setOnClickListener { onClick() }
+    }
+  }
+
+  private fun marginEndParams(density: Float, dp: Int): LinearLayout.LayoutParams {
+    return LinearLayout.LayoutParams(
+      LinearLayout.LayoutParams.WRAP_CONTENT,
+      LinearLayout.LayoutParams.WRAP_CONTENT,
+    ).apply { marginEnd = (dp * density).toInt() }
+  }
+
+  private fun formatSpeedLabel(ms: Long): String {
+    return if (ms < 1000L) "⚡${ms}ms" else "⚡${String.format("%.1fs", ms / 1000f)}"
+  }
+
+  private fun openMainApp() {
+    val openApp =
+      Intent(this, MainActivity::class.java).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      }
+    startActivity(openApp)
   }
 
   private fun updateOverlayAndNotification(state: LiveAutomationState) {
@@ -228,9 +408,13 @@ class FloatingControlService : Service() {
     nm.notify(NOTIFICATION_ID, buildNotification(state))
 
     val label = statusLabel ?: return
-    val btn = actionButton ?: return
+    val speedBtn = speedToggleButton ?: return
+    val primary = primaryButton ?: return
+    val restart = restartButton ?: return
     val close = closeButton ?: return
     val density = resources.displayMetrics.density
+
+    speedBtn.text = formatSpeedLabel(state.stepDelayMs)
 
     val counter =
       if (state.totalPendingInBatch > 0) "${state.processedCount}/${state.totalPendingInBatch}"
@@ -238,48 +422,60 @@ class FloatingControlService : Service() {
     label.text =
       when {
         state.isRunning && state.currentEntry != null ->
-          "#$counter · ${state.currentEntry.normalizedNumber}"
-        state.isRunning -> state.step.label
-        state.step == AutomationStep.STOPPED -> "Paused #${state.currentOrderIndex}"
-        state.step == AutomationStep.COMPLETED -> "Done ($counter)"
-        else -> "Paused"
+          "#$counter · ${state.creditsRemaining}cr"
+        state.isRunning -> "${state.step.label} (${state.creditsRemaining}cr)"
+        state.step == AutomationStep.STOPPED -> "Paused #${state.currentOrderIndex} · ${state.creditsRemaining}cr"
+        state.step == AutomationStep.ERROR -> "Paused · Retry"
+        state.step == AutomationStep.COMPLETED -> "Done ($counter) · ${state.creditsRemaining}cr"
+        else -> "W JOIN · ${state.creditsRemaining}cr"
       }
 
     if (state.isRunning) {
-      btn.text = "STOP"
-      btn.background =
+      primary.text = "STOP"
+      primary.background =
         GradientDrawable().apply {
           setColor(Color.parseColor("#F43F5E"))
-          cornerRadius = 18 * density
+          cornerRadius = 16 * density
         }
+      restart.visibility = View.GONE
       close.visibility = View.GONE
     } else if (state.step == AutomationStep.STOPPED || state.step == AutomationStep.ERROR) {
-      btn.text = "RESUME"
-      btn.background =
+      val resumeIdx = state.currentOrderIndex.coerceAtLeast(1)
+      primary.text = "Resume #$resumeIdx"
+      primary.background =
         GradientDrawable().apply {
           setColor(Color.parseColor("#25D366"))
-          cornerRadius = 18 * density
+          cornerRadius = 16 * density
         }
+      restart.text = "Restart #1"
+      restart.visibility = View.VISIBLE
       close.visibility = View.VISIBLE
     } else {
-      btn.text = "OPEN APP"
-      btn.background =
+      primary.text = "Open App"
+      primary.background =
         GradientDrawable().apply {
           setColor(Color.parseColor("#2DD4BF"))
-          cornerRadius = 18 * density
+          cornerRadius = 16 * density
         }
+      restart.visibility = View.GONE
       close.visibility = View.VISIBLE
     }
   }
 
   private fun removeOverlay() {
-    overlayRoot?.let { view ->
-      runCatching { windowManager?.removeView(view) }
-    }
+    overlayRoot?.let { view -> runCatching { windowManager?.removeView(view) } }
     overlayRoot = null
+    overlayParams = null
     statusLabel = null
-    actionButton = null
+    speedToggleButton = null
+    primaryButton = null
+    restartButton = null
     closeButton = null
+    speedPanel = null
+    customSpeedRow = null
+    customSpeedInput = null
+    isSpeedPanelVisible = false
+    isCustomEditOpen = false
   }
 
   private fun stopForegroundAndSelf() {
@@ -333,8 +529,8 @@ class FloatingControlService : Service() {
       }
 
     val title =
-      if (state.isRunning) "Auto-Adding to ${state.targetGroupTitle}"
-      else "GroupFlow · ${state.step.label}"
+      if (state.isRunning) "W JOIN · Adding to ${state.targetGroupTitle}"
+      else "W JOIN · ${state.step.label}"
 
     return NotificationCompat.Builder(this, channelId)
       .setSmallIcon(R.mipmap.ic_launcher)
@@ -366,6 +562,7 @@ class FloatingControlService : Service() {
     const val ACTION_START = "com.example.service.FLOAT_START"
     const val ACTION_STOP = "com.example.service.FLOAT_STOP"
     const val ACTION_RESUME = "com.example.service.FLOAT_RESUME"
+    const val ACTION_RESTART = "com.example.service.FLOAT_RESTART"
     const val ACTION_DISMISS = "com.example.service.FLOAT_DISMISS"
 
     fun start(context: Context) {

@@ -90,3 +90,12 @@ interface OperationSessionDao {
   @Query("DELETE FROM operation_session")
   suspend fun deleteAll()
 }
+
+@Dao
+interface RedeemedKeyDao {
+  @Query("SELECT EXISTS(SELECT 1 FROM redeemed_keys WHERE keyToken = :keyToken)")
+  suspend fun isKeyRedeemed(keyToken: String): Boolean
+
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insert(entity: RedeemedKeyEntity)
+}

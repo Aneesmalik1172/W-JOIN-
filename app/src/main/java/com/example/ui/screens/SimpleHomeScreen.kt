@@ -20,22 +20,34 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FileOpen
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Token
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,26 +59,35 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.OperationStatus
 import com.example.data.local.PhoneEntryEntity
+import com.example.data.preferences.UserPreferencesRepository
 import com.example.system.WhatsAppDetector
 import com.example.ui.MainUiState
+import com.example.ui.components.AdminPanelDialog
+import com.example.ui.components.AdminPasswordDialog
 import com.example.ui.components.CountryCodeSelector
 import com.example.ui.components.DeveloperCreditBadge
 import com.example.ui.components.OperationStatusBadge
+import com.example.ui.components.ProCrownBadge
 import com.example.ui.components.StatusChip
 import com.example.ui.components.formatTimestamp
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -79,18 +100,25 @@ fun SimpleHomeScreen(
   onArrangeNumbers: (rawText: String, countryCode: String) -> Unit,
   onImportUri: (android.net.Uri, String) -> Unit,
   onSaveGroupName: (groupName: String, packageName: String) -> Unit,
-  onStartOrResume: (groupNameInput: String) -> Unit,
+  onStartFromBeginning: (groupNameInput: String) -> Unit,
+  onResumeFromPaused: (groupNameInput: String) -> Unit,
   onStop: () -> Unit,
+  onStepDelayChange: (Long) -> Unit,
+  onRedeemKey: (String) -> Unit,
+  onOpenWhatsAppSupport: () -> Unit,
+  onSaveSupportWhatsApp: (String) -> Unit,
   onDeleteNumber: (Long) -> Unit,
   onResetAllPending: () -> Unit,
   onClearAllNumbers: () -> Unit,
   onOpenAccessibilitySettings: () -> Unit,
   onOpenOverlaySettings: () -> Unit,
+  onOpenAppInfoSettings: () -> Unit,
   onPreferredPackageChange: (String) -> Unit,
   onWipeAllLocalData: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
   val extended = LocalExtendedColors.current
+  val clipboard = LocalClipboardManager.current
 
   var pasteBoxText by remember { mutableStateOf("") }
   var selectedCountryCode by remember(uiState.settings.defaultCountryCode) {
@@ -104,6 +132,11 @@ fun SimpleHomeScreen(
   var showHistorySheet by remember { mutableStateOf(false) }
   var showSettingsSheet by remember { mutableStateOf(false) }
   var showWipeConfirm by remember { mutableStateOf(false) }
+  var showCustomSpeedDialog by remember { mutableStateOf(false) }
+  var lockTapCount by remember { mutableIntStateOf(0) }
+  var showAdminPasswordDialog by remember { mutableStateOf(false) }
+  var showAdminPanelDialog by remember { mutableStateOf(false) }
+  var keyInputText by remember { mutableStateOf("") }
 
   val filePicker =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -118,7 +151,7 @@ fun SimpleHomeScreen(
       contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      // Top Brand & Quick Icons
+      // Top Brand, PRO Badge, Credits Pill & Quick Icons
       item {
         Row(
           modifier = Modifier.fillMaxWidth(),
@@ -128,32 +161,74 @@ fun SimpleHomeScreen(
           Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.weight(1f),
           ) {
             Image(
-              painter = painterResource(id = R.drawable.img_app_icon_fg),
-              contentDescription = "GroupFlow Admin logo",
-              modifier = Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)),
+              painter = painterResource(id = R.drawable.img_wjoin_icon_fg),
+              contentDescription = "W JOIN logo",
+              modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)),
               contentScale = ContentScale.Crop,
             )
             Column {
-              Text(
-                text = "GroupFlow Admin",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-              )
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Text(
+                  text = "W JOIN",
+                  style = MaterialTheme.typography.titleLarge,
+                  color = MaterialTheme.colorScheme.onBackground,
+                )
+                if (uiState.settings.isProMember) {
+                  ProCrownBadge()
+                }
+              }
               Text(
                 text =
-                  if (uiState.networkStatus.isOnline) "Online · Ready for WhatsApp"
-                  else "Offline · Local List Ready",
+                  if (uiState.networkStatus.isOnline) "Online · ${uiState.settings.creditsBalance} credits"
+                  else "Offline · ${uiState.settings.creditsBalance} credits",
                 style = MaterialTheme.typography.bodyMedium,
                 color =
-                  if (uiState.networkStatus.isOnline) extended.success
-                  else extended.warning,
+                  if (uiState.settings.creditsBalance > 0) {
+                    if (uiState.networkStatus.isOnline) extended.success else extended.warning
+                  } else {
+                    MaterialTheme.colorScheme.error
+                  },
               )
             }
           }
 
-          Row {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+              onClick = { showSettingsSheet = true },
+              shape = RoundedCornerShape(999.dp),
+              color = MaterialTheme.colorScheme.surfaceVariant,
+              border =
+                BorderStroke(
+                  1.dp,
+                  if (uiState.settings.creditsBalance > 0) extended.success else MaterialTheme.colorScheme.error,
+                ),
+              modifier = Modifier.testTag("top_credits_chip"),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Token,
+                  contentDescription = "Credits",
+                  tint =
+                    if (uiState.settings.creditsBalance > 0) extended.success
+                    else MaterialTheme.colorScheme.error,
+                  modifier = Modifier.size(16.dp),
+                )
+                Text(
+                  text = "${uiState.settings.creditsBalance}",
+                  style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMonoFontFamily),
+                )
+              }
+            }
             IconButton(
               onClick = { showHistorySheet = true },
               modifier = Modifier.testTag("open_history_btn"),
@@ -210,7 +285,7 @@ fun SimpleHomeScreen(
         }
       }
 
-      // CARD 1: Paste Multiple Numbers & Arrange
+      // CARD 1: Paste Multiple Numbers or Import TXT/CSV/PDF (Unlimited local arrange)
       item {
         Surface(
           modifier = Modifier.fillMaxWidth(),
@@ -228,7 +303,7 @@ fun SimpleHomeScreen(
               verticalAlignment = Alignment.CenterVertically,
             ) {
               Text(
-                text = "1. Paste Numbers",
+                text = "1. Paste or Import (TXT / PDF)",
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
               )
@@ -241,12 +316,16 @@ fun SimpleHomeScreen(
                   onSelectCode = { selectedCountryCode = it },
                 )
                 IconButton(
-                  onClick = { filePicker.launch(arrayOf("text/plain", "text/csv", "*/*")) },
+                  onClick = {
+                    filePicker.launch(
+                      arrayOf("text/plain", "text/csv", "application/pdf", "*/*")
+                    )
+                  },
                   modifier = Modifier.testTag("import_file_icon_btn"),
                 ) {
                   Icon(
                     imageVector = Icons.Rounded.FileOpen,
-                    contentDescription = "Import TXT or CSV",
+                    contentDescription = "Import TXT, CSV, or PDF",
                     tint = MaterialTheme.colorScheme.secondary,
                   )
                 }
@@ -257,7 +336,7 @@ fun SimpleHomeScreen(
               value = pasteBoxText,
               onValueChange = { pasteBoxText = it },
               placeholder = {
-                Text("Paste multiple numbers together (new line, comma, or space)...")
+                Text("Paste any number of contacts together, or tap file icon for TXT / PDF...")
               },
               minLines = 3,
               maxLines = 6,
@@ -292,11 +371,22 @@ fun SimpleHomeScreen(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
-            Text(
-              text = "2. WhatsApp Group Name",
-              style = MaterialTheme.typography.titleMedium,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(
+                imageVector = Icons.Rounded.Groups,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+              )
+              Text(
+                text = "2. WhatsApp Group Name",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -306,7 +396,6 @@ fun SimpleHomeScreen(
                 value = groupNameText,
                 onValueChange = { groupNameText = it },
                 placeholder = { Text("Exact WhatsApp group name") },
-                leadingIcon = { Icon(Icons.Rounded.Groups, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.weight(1f).testTag("group_name_input"),
               )
@@ -334,10 +423,12 @@ fun SimpleHomeScreen(
         }
       }
 
-      // CARD 3: Start / Resume / Stop Control Panel
+      // CARD 3: Start / Resume / Restart + Credit Cap Status + Live Speed
       item {
         val auto = uiState.automation
         val nextPending = uiState.nextPendingEntry
+        val credits = uiState.settings.creditsBalance
+        val runLimit = minOf(uiState.pendingCount, credits)
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = MaterialTheme.shapes.large,
@@ -363,7 +454,7 @@ fun SimpleHomeScreen(
                     if (auto.isRunning) auto.step.label
                     else if (uiState.isPausedMidQueue && nextPending != null)
                       "Stopped · Next #${nextPending.orderIndex} (${nextPending.normalizedNumber})"
-                    else "Ready · ${uiState.pendingCount} pending · ${uiState.addedCount} added",
+                    else "List: ${uiState.pendingCount} pending · Batch cap: $runLimit ($credits cr)",
                   style = MaterialTheme.typography.titleMedium,
                   color =
                     if (auto.isRunning) MaterialTheme.colorScheme.primary
@@ -381,36 +472,17 @@ fun SimpleHomeScreen(
               }
             }
 
+            SpeedSelectorRow(
+              currentDelayMs = uiState.settings.stepDelayMs,
+              onSelectDelayMs = onStepDelayChange,
+              onOpenCustomDialog = { showCustomSpeedDialog = true },
+            )
+
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-              if (!auto.isRunning) {
-                Button(
-                  onClick = {
-                    if (!uiState.isAccessibilityEnabled) {
-                      showAccessibilityDialog = true
-                    } else {
-                      onStartOrResume(groupNameText)
-                    }
-                  },
-                  enabled =
-                    uiState.whatsAppStatus.isInstalled &&
-                      uiState.pendingCount > 0 &&
-                      groupNameText.isNotBlank(),
-                  modifier = Modifier.weight(1f).height(52.dp).testTag("start_automation_btn"),
-                ) {
-                  Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
-                  Spacer(Modifier.width(6.dp))
-                  Text(
-                    text =
-                      if (uiState.isPausedMidQueue && nextPending != null)
-                        "Resume from #${nextPending.orderIndex}"
-                      else "Start Hands-Free",
-                    style = MaterialTheme.typography.titleMedium,
-                  )
-                }
-              } else {
+              if (auto.isRunning) {
                 Button(
                   onClick = onStop,
                   colors =
@@ -423,6 +495,60 @@ fun SimpleHomeScreen(
                   Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(22.dp))
                   Spacer(Modifier.width(6.dp))
                   Text("Stop Automation", style = MaterialTheme.typography.titleMedium)
+                }
+              } else if (uiState.isPausedMidQueue && (uiState.pendingCount > 0 || uiState.selectedCount > 0)) {
+                val resumeIdx = nextPending?.orderIndex ?: auto.currentOrderIndex.coerceAtLeast(1)
+                Button(
+                  onClick = {
+                    if (!uiState.isAccessibilityEnabled) {
+                      showAccessibilityDialog = true
+                    } else {
+                      onResumeFromPaused(groupNameText)
+                    }
+                  },
+                  enabled = uiState.whatsAppStatus.isInstalled && groupNameText.isNotBlank(),
+                  modifier = Modifier.weight(1f).height(52.dp).testTag("resume_automation_btn"),
+                ) {
+                  Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("Resume #$resumeIdx", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                  onClick = {
+                    if (!uiState.isAccessibilityEnabled) {
+                      showAccessibilityDialog = true
+                    } else {
+                      onStartFromBeginning(groupNameText)
+                    }
+                  },
+                  enabled =
+                    uiState.whatsAppStatus.isInstalled &&
+                      uiState.validCount > 0 &&
+                      groupNameText.isNotBlank(),
+                  modifier = Modifier.weight(1f).height(52.dp).testTag("restart_from_beginning_btn"),
+                ) {
+                  Icon(Icons.Rounded.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.width(4.dp))
+                  Text("Restart #1", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+              } else {
+                Button(
+                  onClick = {
+                    if (!uiState.isAccessibilityEnabled) {
+                      showAccessibilityDialog = true
+                    } else {
+                      onStartFromBeginning(groupNameText)
+                    }
+                  },
+                  enabled =
+                    uiState.whatsAppStatus.isInstalled &&
+                      uiState.validCount > 0 &&
+                      groupNameText.isNotBlank(),
+                  modifier = Modifier.weight(1f).height(52.dp).testTag("start_automation_btn"),
+                ) {
+                  Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(22.dp))
+                  Spacer(Modifier.width(6.dp))
+                  Text("Start from #1", style = MaterialTheme.typography.titleMedium)
                 }
               }
             }
@@ -489,7 +615,7 @@ fun SimpleHomeScreen(
                 style = MaterialTheme.typography.titleMedium,
               )
               Text(
-                text = "Paste multiple numbers in box 1 and tap Confirm & Arrange Below.",
+                text = "Paste numbers or import a TXT / CSV / PDF file in box 1.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
               )
@@ -509,6 +635,52 @@ fun SimpleHomeScreen(
     }
   }
 
+  // Custom Speed Dialog
+  if (showCustomSpeedDialog) {
+    var speedText by remember(uiState.settings.stepDelayMs) {
+      mutableStateOf(uiState.settings.stepDelayMs.toString())
+    }
+    AlertDialog(
+      onDismissRequest = { showCustomSpeedDialog = false },
+      title = { Text("Custom Automation Speed") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text(
+            text = "Enter delay between clicks in milliseconds (minimum 150ms, max 5000ms). Lower = faster.",
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          OutlinedTextField(
+            value = speedText,
+            onValueChange = { speedText = it.filter { ch -> ch.isDigit() } },
+            label = { Text("Step Delay (ms)") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth().testTag("custom_speed_input"),
+          )
+        }
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            val parsed = speedText.toLongOrNull() ?: uiState.settings.stepDelayMs
+            onStepDelayChange(
+              parsed.coerceIn(
+                UserPreferencesRepository.MIN_STEP_DELAY_MS,
+                UserPreferencesRepository.MAX_STEP_DELAY_MS,
+              )
+            )
+            showCustomSpeedDialog = false
+          }
+        ) {
+          Text("Apply")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showCustomSpeedDialog = false }) { Text("Cancel") }
+      },
+    )
+  }
+
   // Accessibility Permission Disclosure Dialog
   if (showAccessibilityDialog) {
     AlertDialog(
@@ -516,7 +688,7 @@ fun SimpleHomeScreen(
       title = { Text("Enable Accessibility Service") },
       text = {
         Text(
-          "To open WhatsApp, search your target group, open Add Members, enter each arranged number, select contacts, and tap Add hands-free, GroupFlow Admin needs Android Accessibility Service permission.\n\nOnly official WhatsApp screens are inspected while a session is running, and you can tap the floating STOP button anytime."
+          "To open WhatsApp, search your target group, open the 3-dot menu → Add Members, enter each arranged number, select contact circles, and tap Add hands-free, W JOIN needs Android Accessibility Service permission.\n\nIf Android shows \"App was denied access\", tap Open App Info → top-right ⋮ → Allow restricted settings."
         )
       },
       confirmButton = {
@@ -526,11 +698,21 @@ fun SimpleHomeScreen(
             onOpenAccessibilitySettings()
           }
         ) {
-          Text("Open Accessibility Settings")
+          Text("Accessibility Settings")
         }
       },
       dismissButton = {
-        TextButton(onClick = { showAccessibilityDialog = false }) { Text("Cancel") }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+          TextButton(
+            onClick = {
+              showAccessibilityDialog = false
+              onOpenAppInfoSettings()
+            }
+          ) {
+            Text("Open App Info")
+          }
+          TextButton(onClick = { showAccessibilityDialog = false }) { Text("Cancel") }
+        }
       },
     )
   }
@@ -595,14 +777,174 @@ fun SimpleHomeScreen(
     }
   }
 
-  // Settings & Privacy Bottom Sheet
+  // Settings, Credits, UID, Key Redeem, WhatsApp Support Icon & Secret 3-Tap Lock
   if (showSettingsSheet) {
     ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }) {
       Column(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier =
+          Modifier.fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
       ) {
-        Text("Settings & Permissions", style = MaterialTheme.typography.titleLarge)
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Text("Settings & Credits", style = MaterialTheme.typography.titleLarge)
+            if (uiState.settings.isProMember) {
+              ProCrownBadge()
+            }
+          }
+          // Subtle small lock icon: 3 single taps open Admin Password -> Admin Panel
+          IconButton(
+            onClick = {
+              val next = lockTapCount + 1
+              if (next >= 3) {
+                lockTapCount = 0
+                showAdminPasswordDialog = true
+              } else {
+                lockTapCount = next
+              }
+            },
+            modifier = Modifier.size(36.dp).testTag("admin_secret_lock_btn"),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Lock,
+              contentDescription = "Lock",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+              modifier = Modifier.size(16.dp),
+            )
+          }
+        }
+
+        // Credits + Unique UID + Key Redeem Card + WhatsApp Support Icon
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = MaterialTheme.shapes.large,
+          color = MaterialTheme.colorScheme.surfaceVariant,
+          border = BorderStroke(1.dp, extended.borderSubtle),
+        ) {
+          Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column {
+                Text(
+                  text = "Credits Balance",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                  text = "${uiState.settings.creditsBalance} Credits",
+                  style =
+                    MaterialTheme.typography.headlineSmall.copy(
+                      fontFamily = JetBrainsMonoFontFamily,
+                      fontWeight = FontWeight.Bold,
+                    ),
+                  color =
+                    if (uiState.settings.creditsBalance > 0) extended.success
+                    else MaterialTheme.colorScheme.error,
+                )
+              }
+
+              // WhatsApp Support Icon Button (no phone number text shown!)
+              Surface(
+                onClick = onOpenWhatsAppSupport,
+                shape = CircleShape,
+                color = Color(0xFF25D366),
+                modifier = Modifier.size(48.dp).testTag("whatsapp_support_icon_btn"),
+              ) {
+                Box(contentAlignment = Alignment.Center) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Chat,
+                    contentDescription = "Message Admin on WhatsApp for Credits",
+                    tint = Color(0xFF052E16),
+                    modifier = Modifier.size(24.dp),
+                  )
+                }
+              }
+            }
+
+            // Unique UID Row with Copy
+            Surface(
+              shape = MaterialTheme.shapes.medium,
+              color = MaterialTheme.colorScheme.surface,
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Your Unique UID",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  )
+                  Text(
+                    text = uiState.settings.userUid.ifBlank { "Generating..." },
+                    style =
+                      MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                      ),
+                    modifier = Modifier.testTag("user_uid_text"),
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    val uid = uiState.settings.userUid
+                    if (uid.isNotBlank()) {
+                      clipboard.setText(AnnotatedString(uid))
+                    }
+                  },
+                  modifier = Modifier.testTag("copy_uid_btn"),
+                ) {
+                  Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy UID")
+                }
+              }
+            }
+
+            // Key Redemption Row
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              OutlinedTextField(
+                value = keyInputText,
+                onValueChange = { keyInputText = it.uppercase() },
+                placeholder = { Text("Paste Credit / PRO Key") },
+                leadingIcon = { Icon(Icons.Rounded.Key, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.weight(1f).testTag("redeem_key_input"),
+              )
+              Button(
+                onClick = {
+                  onRedeemKey(keyInputText)
+                  keyInputText = ""
+                },
+                enabled = keyInputText.isNotBlank(),
+                modifier = Modifier.height(54.dp).testTag("redeem_key_btn"),
+              ) {
+                Text("Redeem")
+              }
+            }
+          }
+        }
+
         Text(
           text = "Preferred Official WhatsApp App",
           style = MaterialTheme.typography.titleMedium,
@@ -625,6 +967,12 @@ fun SimpleHomeScreen(
           ) {
             Text(if (isBiz) "WA Business ✓" else "WA Business")
           }
+        }
+        OutlinedButton(
+          onClick = onOpenAppInfoSettings,
+          modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+          Text("App Info (Allow Restricted Settings)")
         }
         OutlinedButton(
           onClick = onOpenAccessibilitySettings,
@@ -654,6 +1002,24 @@ fun SimpleHomeScreen(
     }
   }
 
+  if (showAdminPasswordDialog) {
+    AdminPasswordDialog(
+      onDismiss = { showAdminPasswordDialog = false },
+      onUnlocked = {
+        showAdminPasswordDialog = false
+        showAdminPanelDialog = true
+      },
+    )
+  }
+
+  if (showAdminPanelDialog) {
+    AdminPanelDialog(
+      defaultSupportNumber = uiState.settings.supportWhatsAppNumber,
+      onSaveSupportNumber = onSaveSupportWhatsApp,
+      onDismiss = { showAdminPanelDialog = false },
+    )
+  }
+
   if (showWipeConfirm) {
     AlertDialog(
       onDismissRequest = { showWipeConfirm = false },
@@ -674,6 +1040,62 @@ fun SimpleHomeScreen(
         TextButton(onClick = { showWipeConfirm = false }) { Text("Cancel") }
       },
     )
+  }
+}
+
+@Composable
+private fun SpeedSelectorRow(
+  currentDelayMs: Long,
+  onSelectDelayMs: (Long) -> Unit,
+  onOpenCustomDialog: () -> Unit,
+) {
+  val presets =
+    listOf(
+      "0.15s" to 150L,
+      "0.35s" to 350L,
+      "0.65s" to 650L,
+      "1.2s" to 1200L,
+    )
+  val isCustom = presets.none { it.second == currentDelayMs }
+
+  Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Bolt,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.secondary,
+        modifier = Modifier.size(16.dp),
+      )
+      Text(
+        text = "Speed (${currentDelayMs}ms/step)",
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+    }
+    LazyRow(
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      items(presets) { (label, ms) ->
+        FilterChip(
+          selected = currentDelayMs == ms,
+          onClick = { onSelectDelayMs(ms) },
+          label = { Text(label) },
+        )
+      }
+      item {
+        FilterChip(
+          selected = isCustom,
+          onClick = onOpenCustomDialog,
+          label = {
+            Text(if (isCustom) "${currentDelayMs}ms ✎" else "Custom ✎")
+          },
+        )
+      }
+    }
   }
 }
 
