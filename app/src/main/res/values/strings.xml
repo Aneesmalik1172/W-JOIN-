@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">GroupFlow Admin</string>
+    <string name="developer_credit">Developed by Mr AM ♥️</string>
+    <string name="app_tagline">Offline-First WhatsApp Group Member Manager</string>
+
+    <!-- Navigation & Screen Titles -->
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_numbers">Numbers</string>
+    <string name="nav_group">Target</string>
+    <string name="nav_operations">Session</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Connectivity States -->
+    <string name="status_online">Online · Ready for WhatsApp</string>
+    <string name="status_offline">Offline Mode · Local Data Only</string>
+    <string name="offline_banner_message">Device is offline. You can manage phone lists and configure target groups locally, but WhatsApp member operations require an active internet connection.</string>
+
+    <!-- Foreground Service Notification -->
+    <string name="notif_channel_id">groupflow_operations</string>
+    <string name="notif_channel_name">Group Member Operations</string>
+    <string name="notif_channel_desc">Shows live progress and controls for guided WhatsApp group member sessions.</string>
+    <string name="notif_action_pause">Pause</string>
+    <string name="notif_action_resume">Resume</string>
+    <string name="notif_action_stop">Stop</string>
+</resources>

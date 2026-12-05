@@ -1,0 +1,6 @@
+{
+  "name": "GroupFlow Admin",
+  "description": "Offline-first WhatsApp group member list manager with local Room storage, target group confirmation, and guided official WhatsApp workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
