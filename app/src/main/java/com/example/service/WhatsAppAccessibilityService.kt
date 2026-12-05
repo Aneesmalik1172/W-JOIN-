@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import com.example.GroupFlowApplication
 import com.example.data.local.AutomationStep
 import com.example.data.local.OperationStatus
@@ -55,8 +56,9 @@ class WhatsAppAccessibilityService : AccessibilityService() {
   }
 
   fun isWhatsAppCurrentlyVisible(): Boolean {
-    val pkg = rootInActiveWindow?.packageName?.toString()
-    return isWhatsAppPackage(pkg)
+    val activePkg = rootInActiveWindow?.packageName?.toString()
+    if (isWhatsAppPackage(activePkg)) return true
+    return collectWhatsAppRoots().isNotEmpty()
   }
 
   private fun isWhatsAppPackage(pkg: String?): Boolean {
@@ -64,17 +66,52 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       pkg == WhatsAppDetector.PACKAGE_WHATSAPP_BUSINESS
   }
 
+  /**
+   * Collects ALL visible WhatsApp window roots (including ListPopupWindow overflow menus and
+   * confirmation AlertDialogs that live in separate AccessibilityWindows outside rootInActiveWindow).
+   */
+  private fun collectWhatsAppRoots(): List<AccessibilityNodeInfo> {
+    val roots = mutableListOf<AccessibilityNodeInfo>()
+    val seenHashes = HashSet<Int>()
+
+    // 1. Inspect interactive windows (sub-panels / popup menus / dialogs first)
+    val interactiveWindows =
+      runCatching { windows }.getOrNull().orEmpty().sortedByDescending { win ->
+        when (win.type) {
+          AccessibilityWindowInfo.TYPE_SYSTEM -> 3
+          AccessibilityWindowInfo.TYPE_APPLICATION -> if (win.isFocused || win.isActive) 2 else 1
+          else -> 0
+        }
+      }
+    for (win in interactiveWindows) {
+      val r = runCatching { win.root }.getOrNull() ?: continue
+      if (isWhatsAppPackage(r.packageName?.toString())) {
+        val id = System.identityHashCode(r)
+        if (seenHashes.add(id)) roots.add(r)
+      }
+    }
+
+    // 2. Always include rootInActiveWindow as fallback
+    val active = rootInActiveWindow
+    if (active != null && isWhatsAppPackage(active.packageName?.toString())) {
+      if (roots.none { it == active }) {
+        roots.add(active)
+      }
+    }
+    return roots
+  }
+
   private fun ensureDriverRunning() {
     if (driverJob?.isActive == true) return
     driverJob =
       serviceScope.launch {
         try {
-          delay(220)
+          delay(200)
           while (controller.state.value.isRunning) {
             val stepDelay = controller.stepDelayMs.value.coerceIn(150L, 5000L)
-            val root = rootInActiveWindow
-            if (root != null && isWhatsAppPackage(root.packageName?.toString())) {
-              processCurrentStep(root, stepDelay)
+            val roots = collectWhatsAppRoots()
+            if (roots.isNotEmpty()) {
+              processCurrentStep(roots, stepDelay)
             }
             delay(stepDelay)
           }
@@ -97,41 +134,49 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     super.onDestroy()
   }
 
-  private suspend fun processCurrentStep(root: AccessibilityNodeInfo, stepDelay: Long) {
+  private suspend fun processCurrentStep(
+    roots: List<AccessibilityNodeInfo>,
+    stepDelay: Long,
+  ) {
     val state = controller.state.value
     if (!state.isRunning) return
 
     if (state.step != lastStep) {
       lastStep = state.step
       stepAttempts = 0
-      if (state.step == AutomationStep.CLICK_HOME_SEARCH || state.step == AutomationStep.CLICK_THREE_DOT_MENU) {
+      if (
+        state.step == AutomationStep.CLICK_HOME_SEARCH ||
+          state.step == AutomationStep.CLICK_THREE_DOT_MENU
+      ) {
         triedGroupInfoFallback = false
       }
     } else {
       stepAttempts++
     }
 
+    val primaryRoot = roots.lastOrNull() ?: roots.first()
     when (state.step) {
       AutomationStep.LAUNCHING_WHATSAPP,
-      AutomationStep.CLICK_HOME_SEARCH -> handleClickHomeSearch(root, state.targetGroupTitle)
-      AutomationStep.TYPE_GROUP_NAME -> handleTypeGroupName(root, state.targetGroupTitle, stepDelay)
-      AutomationStep.OPEN_GROUP_CHAT -> handleOpenGroupChat(root, state.targetGroupTitle, stepDelay)
-      AutomationStep.CLICK_THREE_DOT_MENU -> handleClickThreeDotMenu(root, state.targetGroupTitle)
-      AutomationStep.CLICK_ADD_MEMBERS -> handleClickAddMembers(root)
-      AutomationStep.OPEN_MEMBER_SEARCH -> handleOpenMemberSearch(root)
-      AutomationStep.TYPE_MEMBER_NUMBER -> handleTypeMemberNumber(root, stepDelay)
-      AutomationStep.SELECT_MEMBER_CIRCLE -> handleSelectMemberCircle(root, stepDelay)
-      AutomationStep.CLICK_CONFIRM_ADD -> handleClickConfirmAdd(root, stepDelay)
+      AutomationStep.CLICK_HOME_SEARCH -> handleClickHomeSearch(roots, primaryRoot, state.targetGroupTitle)
+      AutomationStep.TYPE_GROUP_NAME -> handleTypeGroupName(roots, primaryRoot, state.targetGroupTitle, stepDelay)
+      AutomationStep.OPEN_GROUP_CHAT -> handleOpenGroupChat(roots, primaryRoot, state.targetGroupTitle, stepDelay)
+      AutomationStep.CLICK_THREE_DOT_MENU -> handleClickThreeDotMenu(roots, primaryRoot, state.targetGroupTitle)
+      AutomationStep.CLICK_ADD_MEMBERS -> handleClickAddMembers(roots, stepDelay)
+      AutomationStep.OPEN_MEMBER_SEARCH -> handleOpenMemberSearch(roots)
+      AutomationStep.TYPE_MEMBER_NUMBER -> handleTypeMemberNumber(roots, stepDelay)
+      AutomationStep.SELECT_MEMBER_CIRCLE -> handleSelectMemberCircle(roots, stepDelay)
+      AutomationStep.CLICK_CONFIRM_ADD -> handleClickConfirmAdd(roots, stepDelay)
       else -> Unit
     }
   }
 
   private fun syncIfAlreadyInsideTargetFlow(
-    root: AccessibilityNodeInfo,
+    roots: List<AccessibilityNodeInfo>,
     groupTitle: String,
   ): Boolean {
-    if (isOnAddMembersPickerScreen(root)) {
-      if (findTopSearchEditText(root) != null) {
+    if (roots.any { isOnAddMembersPickerScreen(it) }) {
+      val hasEdit = roots.any { findTopSearchEditText(it) != null }
+      if (hasEdit) {
         val entry = controller.state.value.currentEntry
         if (entry != null) {
           controller.updateStep(
@@ -139,7 +184,7 @@ class WhatsAppAccessibilityService : AccessibilityService() {
             "Entering #${entry.orderIndex}: ${entry.normalizedNumber}",
           )
         } else {
-          controller.updateStep(AutomationStep.CLICK_CONFIRM_ADD, "Tapping green Add button...")
+          controller.updateStep(AutomationStep.CLICK_CONFIRM_ADD, "Tapping green Add members button...")
         }
       } else {
         controller.updateStep(AutomationStep.OPEN_MEMBER_SEARCH, "Opening member search...")
@@ -147,12 +192,12 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       return true
     }
 
-    if (findMenuOrButtonAddMembers(root) != null) {
+    if (findMenuOrButtonAddMembers(roots) != null) {
       controller.updateStep(AutomationStep.CLICK_ADD_MEMBERS, "Tapping Add Members...")
       return true
     }
 
-    if (isTargetChatToolbarVisible(root, groupTitle)) {
+    if (roots.any { isTargetChatToolbarVisible(it, groupTitle) }) {
       controller.updateStep(
         AutomationStep.CLICK_THREE_DOT_MENU,
         "Inside \"$groupTitle\" · Tapping 3 dots (⋮)...",
@@ -162,25 +207,30 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     return false
   }
 
-  private fun handleClickHomeSearch(root: AccessibilityNodeInfo, groupTitle: String) {
-    if (syncIfAlreadyInsideTargetFlow(root, groupTitle)) return
+  private fun handleClickHomeSearch(
+    roots: List<AccessibilityNodeInfo>,
+    primaryRoot: AccessibilityNodeInfo,
+    groupTitle: String,
+  ) {
+    if (syncIfAlreadyInsideTargetFlow(roots, groupTitle)) return
 
-    val existingEdit = findTopSearchEditText(root)
-    if (existingEdit != null) {
+    if (roots.any { findTopSearchEditText(it) != null }) {
       controller.updateStep(AutomationStep.TYPE_GROUP_NAME, "Typing \"$groupTitle\"...")
       return
     }
 
     val searchNode =
-      findNodeByViewIdSuffix(root, "menuitem_search")
-        ?: findNodeByViewIdSuffix(root, "search_bar")
-        ?: findNodeByViewIdSuffix(root, "my_search_bar")
-        ?: findNodeByViewIdSuffix(root, "search_holder")
-        ?: findNodeByContentDescOrTextContains(
-          root,
-          listOf("Ask Meta AI or Search", "Search"),
-          maxBottomPx = 480,
-        )
+      roots.firstNotNullOfOrNull { r ->
+        findNodeByViewIdSuffix(r, "menuitem_search")
+          ?: findNodeByViewIdSuffix(r, "search_bar")
+          ?: findNodeByViewIdSuffix(r, "my_search_bar")
+          ?: findNodeByViewIdSuffix(r, "search_holder")
+          ?: findNodeByContentDescOrTextContains(
+            r,
+            listOf("Ask Meta AI or Search", "Search"),
+            maxBottomPx = 480,
+          )
+      }
 
     if (searchNode != null && clickNodeOrCenter(searchNode)) {
       controller.updateStep(AutomationStep.TYPE_GROUP_NAME, "Typing \"$groupTitle\"...")
@@ -190,13 +240,14 @@ class WhatsAppAccessibilityService : AccessibilityService() {
   }
 
   private suspend fun handleTypeGroupName(
-    root: AccessibilityNodeInfo,
+    roots: List<AccessibilityNodeInfo>,
+    primaryRoot: AccessibilityNodeInfo,
     groupTitle: String,
     stepDelay: Long,
   ) {
-    if (syncIfAlreadyInsideTargetFlow(root, groupTitle)) return
+    if (syncIfAlreadyInsideTargetFlow(roots, groupTitle)) return
 
-    val editText = findTopSearchEditText(root)
+    val editText = roots.firstNotNullOfOrNull { findTopSearchEditText(it) }
     if (editText != null) {
       val currentTxt = editText.text?.toString()?.trim().orEmpty()
       if (!currentTxt.equals(groupTitle, ignoreCase = true)) {
@@ -210,16 +261,16 @@ class WhatsAppAccessibilityService : AccessibilityService() {
   }
 
   private suspend fun handleOpenGroupChat(
-    root: AccessibilityNodeInfo,
+    roots: List<AccessibilityNodeInfo>,
+    primaryRoot: AccessibilityNodeInfo,
     groupTitle: String,
     stepDelay: Long,
   ) {
-    if (syncIfAlreadyInsideTargetFlow(root, groupTitle)) return
+    if (syncIfAlreadyInsideTargetFlow(roots, groupTitle)) return
 
-    val editText = findTopSearchEditText(root)
+    val editText = roots.firstNotNullOfOrNull { findTopSearchEditText(it) }
     if (editText != null) {
       val typed = editText.text?.toString()?.trim().orEmpty()
-      // Only re-type if the box became empty or holds placeholder text after initial type
       val looksLikePlaceholder =
         typed.isEmpty() ||
           typed.equals("Search", ignoreCase = true) ||
@@ -230,7 +281,8 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       }
     }
 
-    val targetRow = findGroupSearchResultRow(root, editText, groupTitle)
+    val targetRow =
+      roots.firstNotNullOfOrNull { r -> findGroupSearchResultRow(r, editText, groupTitle) }
     if (targetRow != null && clickNodeOrCenter(targetRow)) {
       delay(maxOf(stepDelay, 450L))
       controller.updateStep(
@@ -242,23 +294,25 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     }
   }
 
-  private suspend fun handleClickThreeDotMenu(
-    root: AccessibilityNodeInfo,
+  private fun handleClickThreeDotMenu(
+    roots: List<AccessibilityNodeInfo>,
+    primaryRoot: AccessibilityNodeInfo,
     groupTitle: String,
   ) {
-    if (isOnAddMembersPickerScreen(root)) {
+    if (roots.any { isOnAddMembersPickerScreen(it) }) {
       controller.updateStep(AutomationStep.OPEN_MEMBER_SEARCH, "Opening member search...")
       return
     }
-    if (findMenuOrButtonAddMembers(root) != null) {
+    if (findMenuOrButtonAddMembers(roots) != null) {
       controller.updateStep(AutomationStep.CLICK_ADD_MEMBERS, "Tapping Add Members...")
       return
     }
 
-    // Verify we actually opened the right group chat if toolbar title is visible
     val titleNode =
-      findNodeByViewIdSuffix(root, "conversation_contact_name")
-        ?: findTopToolbarTitleNode(root, groupTitle)
+      roots.firstNotNullOfOrNull { r ->
+        findNodeByViewIdSuffix(r, "conversation_contact_name")
+          ?: findTopToolbarTitleNode(r, groupTitle)
+      }
     if (titleNode != null) {
       val visibleTitle = titleNode.text?.toString()?.trim().orEmpty()
       if (visibleTitle.isNotEmpty() && !visibleTitle.contains(groupTitle, ignoreCase = true)) {
@@ -267,7 +321,7 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       }
     }
 
-    val overflowBtn = findThreeDotOverflowButton(root)
+    val overflowBtn = roots.firstNotNullOfOrNull { findThreeDotOverflowButton(it) }
     if (overflowBtn != null && clickNodeOrCenter(overflowBtn)) {
       controller.updateStep(AutomationStep.CLICK_ADD_MEMBERS, "Tapping Add Members in menu...")
       return
@@ -278,22 +332,27 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     }
   }
 
-  private suspend fun handleClickAddMembers(root: AccessibilityNodeInfo) {
-    if (isOnAddMembersPickerScreen(root)) {
+  private suspend fun handleClickAddMembers(
+    roots: List<AccessibilityNodeInfo>,
+    stepDelay: Long,
+  ) {
+    if (roots.any { isOnAddMembersPickerScreen(it) }) {
       controller.updateStep(AutomationStep.OPEN_MEMBER_SEARCH, "Opening member search...")
       return
     }
 
-    val addMembersNode = findMenuOrButtonAddMembers(root)
+    // Search ALL WhatsApp windows (including ListPopupWindow menu!) for "Add members"
+    val addMembersNode = findMenuOrButtonAddMembers(roots)
     if (addMembersNode != null && clickNodeOrCenter(addMembersNode)) {
+      delay(maxOf(stepDelay, 380L))
       controller.updateStep(AutomationStep.OPEN_MEMBER_SEARCH, "Opening member search...")
       return
     }
 
-    // Fallback for WhatsApp variants where "Add members" is inside "Group info" instead of 3-dot menu
-    if (!triedGroupInfoFallback && stepAttempts >= 3) {
+    // Fallback for WhatsApp variants where "Add members" is inside "Group info"
+    if (!triedGroupInfoFallback && stepAttempts >= 4) {
       val groupInfoMenuItem =
-        findNodeByTextExact(root, listOf("Group info", "Group settings"))
+        roots.firstNotNullOfOrNull { findNodeByTextExact(it, listOf("Group info", "Group settings")) }
       if (groupInfoMenuItem != null && clickNodeOrCenter(groupInfoMenuItem)) {
         triedGroupInfoFallback = true
         return
@@ -301,24 +360,30 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     }
 
     if (triedGroupInfoFallback) {
-      val scrollable = findVerticalScrollableContainer(root)
-      if (scrollable != null && stepAttempts < 8) {
+      val scrollable = roots.firstNotNullOfOrNull { findVerticalScrollableContainer(it) }
+      if (scrollable != null && stepAttempts < 9) {
         scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
         return
       }
     }
 
-    if (stepAttempts >= 10) {
+    // If popup closed unexpectedly before clicking, re-tap 3-dot button after 3 failed attempts
+    if (!triedGroupInfoFallback && stepAttempts == 3) {
+      roots.firstNotNullOfOrNull { findThreeDotOverflowButton(it) }?.let { clickNodeOrCenter(it) }
+      return
+    }
+
+    if (stepAttempts >= 12) {
       controller.stopWithError("Add Members option not found. Verify you are an admin of this group.")
     }
   }
 
-  private fun handleOpenMemberSearch(root: AccessibilityNodeInfo) {
-    val existingEdit = findTopSearchEditText(root)
+  private fun handleOpenMemberSearch(roots: List<AccessibilityNodeInfo>) {
+    val existingEdit = roots.firstNotNullOfOrNull { findTopSearchEditText(it) }
     if (existingEdit != null) {
       val entry = controller.state.value.currentEntry
       if (entry == null) {
-        controller.updateStep(AutomationStep.CLICK_CONFIRM_ADD, "Tapping green Add button...")
+        controller.updateStep(AutomationStep.CLICK_CONFIRM_ADD, "Tapping green Add members button...")
       } else {
         controller.updateStep(
           AutomationStep.TYPE_MEMBER_NUMBER,
@@ -329,8 +394,10 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     }
 
     val searchBtn =
-      findNodeByViewIdSuffix(root, "menuitem_search")
-        ?: findNodeByContentDescOrTextContains(root, listOf("Search"), maxBottomPx = 420)
+      roots.firstNotNullOfOrNull { r ->
+        findNodeByViewIdSuffix(r, "menuitem_search")
+          ?: findNodeByContentDescOrTextContains(r, listOf("Search"), maxBottomPx = 420)
+      }
     if (searchBtn != null && clickNodeOrCenter(searchBtn)) {
       val entry = controller.state.value.currentEntry
       controller.updateStep(
@@ -342,14 +409,17 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     }
   }
 
-  private suspend fun handleTypeMemberNumber(root: AccessibilityNodeInfo, stepDelay: Long) {
+  private suspend fun handleTypeMemberNumber(
+    roots: List<AccessibilityNodeInfo>,
+    stepDelay: Long,
+  ) {
     val entry = controller.state.value.currentEntry
     if (entry == null) {
-      controller.updateStep(AutomationStep.CLICK_CONFIRM_ADD, "All numbers processed. Confirming...")
+      controller.updateStep(AutomationStep.CLICK_CONFIRM_ADD, "Tapping green Add members button...")
       return
     }
 
-    val editText = findTopSearchEditText(root)
+    val editText = roots.firstNotNullOfOrNull { findTopSearchEditText(it) }
     if (editText == null) {
       controller.updateStep(AutomationStep.OPEN_MEMBER_SEARCH, "Opening member search...")
       return
@@ -358,7 +428,7 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     val currentText = editText.text?.toString()?.trim().orEmpty()
     if (!currentText.equals(entry.normalizedNumber, ignoreCase = true)) {
       clearAndSetText(editText, entry.normalizedNumber)
-      delay(maxOf(stepDelay, 380L))
+      delay(maxOf(stepDelay, 420L))
     }
 
     controller.updateStep(
@@ -367,16 +437,20 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     )
   }
 
-  private suspend fun handleSelectMemberCircle(root: AccessibilityNodeInfo, stepDelay: Long) {
+  private suspend fun handleSelectMemberCircle(
+    roots: List<AccessibilityNodeInfo>,
+    stepDelay: Long,
+  ) {
     val entry = controller.state.value.currentEntry
     if (entry == null) {
-      controller.updateStep(AutomationStep.CLICK_CONFIRM_ADD, "Tapping green Add button...")
+      controller.updateStep(AutomationStep.CLICK_CONFIRM_ADD, "Tapping green Add members button...")
       return
     }
 
-    val allNodes = collectAllNodes(root)
+    val allNodes = roots.flatMap { collectAllNodes(it) }
     val notFound =
       allNodes.any { node ->
+        if (!node.isVisibleToUser) return@any false
         val txt = node.text?.toString()?.lowercase().orEmpty()
         txt.contains("no results found") ||
           txt.contains("isn't on whatsapp") ||
@@ -390,21 +464,34 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       return
     }
 
-    val editText = findTopSearchEditText(root)
-    val searchBounds = Rect().also { editText?.getBoundsInScreen(it) }
-    val minTopY = if (editText != null) searchBounds.bottom else 240
-
-    val contactMatch = findFirstContactResultRowAndCircle(root, minTopY)
-    if (contactMatch != null) {
-      if (contactMatch.alreadyAdded) {
-        controller.recordCurrentNumberResult(
-          OperationStatus.SKIPPED,
-          "Already in group",
+    val editText = roots.firstNotNullOfOrNull { findTopSearchEditText(it) }
+    if (editText != null) {
+      val typed = editText.text?.toString()?.trim().orEmpty()
+      val isPlaceholder =
+        typed.isEmpty() ||
+          typed.contains("name, number", ignoreCase = true) ||
+          typed.equals("search", ignoreCase = true)
+      if (isPlaceholder) {
+        // Search box got cleared before selecting; re-type the number cleanly
+        controller.updateStep(
+          AutomationStep.TYPE_MEMBER_NUMBER,
+          "Re-entering #${entry.orderIndex}: ${entry.normalizedNumber}",
         )
         return
       }
-      val clickedTarget = contactMatch.circleOrRow
-      if (clickNodeOrCenter(clickedTarget)) {
+    }
+
+    val searchBounds = Rect().also { editText?.getBoundsInScreen(it) }
+    val minTopY = if (editText != null) searchBounds.bottom else 240
+
+    val contactMatch =
+      roots.firstNotNullOfOrNull { r -> findFirstContactResultRowAndCircle(r, minTopY) }
+    if (contactMatch != null) {
+      if (contactMatch.alreadyAdded) {
+        controller.recordCurrentNumberResult(OperationStatus.SKIPPED, "Already in group")
+        return
+      }
+      if (clickNodeOrCenter(contactMatch.circleOrRow)) {
         delay(minOf(stepDelay, 280L))
         controller.recordCurrentNumberResult(
           OperationStatus.SELECTED,
@@ -422,31 +509,39 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     }
   }
 
-  private suspend fun handleClickConfirmAdd(root: AccessibilityNodeInfo, stepDelay: Long) {
-    val dialogConfirm =
-      findDialogConfirmButton(root)
+  private suspend fun handleClickConfirmAdd(
+    roots: List<AccessibilityNodeInfo>,
+    stepDelay: Long,
+  ) {
+    // 1. Check AlertDialog confirm button ("Add" / "OK" / "Yes")
+    val dialogConfirm = roots.firstNotNullOfOrNull { findDialogConfirmButton(it) }
 
+    // 2. Check the full-width green "Add members" pill button (sits above keyboard or at bottom)
+    val greenAddMembersButton =
+      roots.firstNotNullOfOrNull { findGreenAddMembersPillButton(it) }
+
+    // 3. Fallback FAB in bottom-right corner
     val fab =
-      findNodeByViewIdSuffix(root, "next_btn")
-        ?: findNodeByViewIdSuffix(root, "fab")
-        ?: findNodeByViewIdSuffix(root, "done")
-        ?: findConfirmFabInBottomRight(root)
+      roots.firstNotNullOfOrNull { r ->
+        findNodeByViewIdSuffix(r, "next_btn")
+          ?: findNodeByViewIdSuffix(r, "fab")
+          ?: findNodeByViewIdSuffix(r, "done")
+          ?: findConfirmFabInBottomRight(r)
+      }
 
-    val target = dialogConfirm ?: fab
+    val target = dialogConfirm ?: greenAddMembersButton ?: fab
     if (target != null && clickNodeOrCenter(target)) {
-      delay(maxOf(stepDelay, 650L))
-      // Check if clicking the green FAB opened a confirmation alert ("Add ... to group?" -> Add / OK)
-      val postDialogRoot = rootInActiveWindow
-      if (postDialogRoot != null) {
-        val alertBtn = findDialogConfirmButton(postDialogRoot)
-        if (alertBtn != null) {
-          clickNodeOrCenter(alertBtn)
-          delay(maxOf(stepDelay, 450L))
-        }
+      delay(maxOf(stepDelay, 700L))
+      // Check post-click confirmation dialog ("Add ... to group?" -> Add / OK)
+      val postRoots = collectWhatsAppRoots()
+      val alertBtn = postRoots.firstNotNullOfOrNull { findDialogConfirmButton(it) }
+      if (alertBtn != null) {
+        clickNodeOrCenter(alertBtn)
+        delay(maxOf(stepDelay, 450L))
       }
       controller.finishBatchConfirmed()
-    } else if (stepAttempts > 10) {
-      controller.stopWithError("Could not locate green Add button. Tap it manually in WhatsApp.")
+    } else if (stepAttempts > 12) {
+      controller.stopWithError("Could not locate green Add members button. Tap it manually in WhatsApp.")
     }
   }
 
@@ -499,7 +594,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
   ): AccessibilityNodeInfo? {
     val nodes = collectAllNodes(root)
     for (target in candidates) {
-      // Exact first
       nodes.firstOrNull { node ->
         if (!node.isVisibleToUser) return@firstOrNull false
         val r = Rect()
@@ -510,7 +604,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
         desc.equals(target, ignoreCase = true) || txt.equals(target, ignoreCase = true)
       }?.let { return it }
 
-      // Contains fallback
       nodes.firstOrNull { node ->
         if (!node.isVisibleToUser) return@firstOrNull false
         val r = Rect()
@@ -547,7 +640,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     val minTopY = if (editText != null) editBounds.bottom + 4 else 140
     val allNodes = collectAllNodes(root)
 
-    // 1. Prefer known WhatsApp chat-row title view IDs below the search bar
     val viewIdMatches =
       allNodes.filter { node ->
         if (!node.isVisibleToUser) return@filter false
@@ -569,7 +661,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       ?.let { return it }
     viewIdMatches.firstOrNull()?.let { return it }
 
-    // 2. Look inside vertical list containers below search bar, skipping Meta AI / prompt chips
     val verticalLists = findVerticalListContainers(root, minTopY)
     for (list in verticalLists) {
       var containsFallback: AccessibilityNodeInfo? = null
@@ -605,7 +696,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       if (containsFallback != null) return containsFallback
     }
 
-    // 3. General fallback below search bar (ignoring Meta AI & EditText)
     return allNodes
       .filter { node ->
         if (!node.isVisibleToUser) return@filter false
@@ -649,7 +739,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     root.getBoundsInScreen(rootRect)
     val screenWidth = rootRect.width().coerceAtLeast(720)
 
-    // Look for "More options" / "More" in top toolbar
     collectAllNodes(root).firstOrNull { node ->
       if (!node.isVisibleToUser) return@firstOrNull false
       val desc = node.contentDescription?.toString()?.trim().orEmpty()
@@ -662,7 +751,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
           desc.contains("more options", ignoreCase = true))
     }?.let { return it }
 
-    // Fallback: rightmost clickable icon button in top toolbar
     return collectAllNodes(root)
       .filter { node ->
         if (!node.isVisibleToUser || !node.isClickable) return@filter false
@@ -683,31 +771,85 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       }
   }
 
-  private fun findMenuOrButtonAddMembers(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-    return collectAllNodes(root).firstOrNull { node ->
-      if (!node.isVisibleToUser) return@firstOrNull false
-      val txt = node.text?.toString()?.trim()?.lowercase().orEmpty()
-      val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-      txt == "add members" ||
-        txt == "add participants" ||
-        desc == "add members" ||
-        desc == "add participants"
+  private fun findMenuOrButtonAddMembers(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
+    for (root in roots) {
+      val match =
+        collectAllNodes(root).firstOrNull { node ->
+          if (!node.isVisibleToUser) return@firstOrNull false
+          val txt = node.text?.toString()?.trim()?.lowercase().orEmpty()
+          val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+          txt == "add members" ||
+            txt == "add participants" ||
+            desc == "add members" ||
+            desc == "add participants"
+        }
+      if (match != null) return match
     }
+    return null
   }
 
   private fun isOnAddMembersPickerScreen(root: AccessibilityNodeInfo): Boolean {
+    val nodes = collectAllNodes(root)
     val hasPickerTitleOrBar =
-      collectAllNodes(root).any { node ->
+      nodes.any { node ->
         if (!node.isVisibleToUser) return@any false
         val txt = node.text?.toString()?.trim()?.lowercase().orEmpty()
         val r = Rect()
         node.getBoundsInScreen(r)
-        r.top < 420 && (txt == "add members" || txt == "add participants")
+        (r.top < 420 && (txt == "add members" || txt == "add participants")) ||
+          txt.contains("name, number, @username")
       }
+    val hasGreenAddButton = findGreenAddMembersPillButton(root) != null
     val hasSearchControl =
       findNodeByViewIdSuffix(root, "menuitem_search") != null || findTopSearchEditText(root) != null
     val hasContactsList = findVerticalListContainers(root, 180).isNotEmpty()
-    return hasPickerTitleOrBar && (hasSearchControl || hasContactsList)
+    return (hasPickerTitleOrBar || hasGreenAddButton) && (hasSearchControl || hasContactsList)
+  }
+
+  /**
+   * Matches the full-width green "Add members" button in modern WhatsApp's Add members picker
+   * (sits around mid-screen above the keyboard when open, or near bottom when keyboard is hidden).
+   */
+  private fun findGreenAddMembersPillButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+    val rootRect = Rect()
+    root.getBoundsInScreen(rootRect)
+    val minTopY = (rootRect.height() * 0.28f).toInt().coerceAtLeast(380)
+
+    return collectAllNodes(root)
+      .filter { node ->
+        if (!node.isVisibleToUser) return@filter false
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.top < minTopY || r.height() < 36) return@filter false
+        val txt = node.text?.toString()?.trim()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+        val id = node.viewIdResourceName?.lowercase().orEmpty()
+        val labelMatches =
+          txt == "add members" ||
+            txt == "add participants" ||
+            txt == "add" ||
+            desc == "add members" ||
+            desc == "add participants" ||
+            id.endsWith(":id/add_members_button") ||
+            id.endsWith(":id/confirm_button")
+        labelMatches && (node.isClickable || hasClickableParent(node))
+      }
+      .maxByOrNull {
+        val r = Rect()
+        it.getBoundsInScreen(r)
+        r.bottom
+      }
+  }
+
+  private fun hasClickableParent(node: AccessibilityNodeInfo): Boolean {
+    var p = node.parent
+    var depth = 0
+    while (p != null && depth < 4) {
+      if (p.isClickable && p.isEnabled) return true
+      p = p.parent
+      depth++
+    }
+    return false
   }
 
   private fun findVerticalScrollableContainer(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -733,10 +875,8 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       if (!cls.contains("RecyclerView") && !cls.contains("ListView")) return@filter false
       val r = Rect()
       node.getBoundsInScreen(r)
-      // Exclude horizontal selected-contact chip strips (short height at the top)
-      if (r.height() < (rootRect.height() * 0.22f).toInt().coerceAtLeast(220)) return@filter false
-      if (r.bottom < minTopY + 80) return@filter false
-      // Verify vertical stacking if multiple children exist
+      if (r.height() < (rootRect.height() * 0.18f).toInt().coerceAtLeast(180)) return@filter false
+      if (r.bottom < minTopY + 60) return@filter false
       if (node.childCount >= 2) {
         val c0 = Rect()
         val c1 = Rect()
@@ -771,6 +911,8 @@ class WhatsAppAccessibilityService : AccessibilityService() {
         val combinedLower = rowTexts.joinToString(" ").lowercase()
         if (
           combinedLower.contains("invite to whatsapp") ||
+            combinedLower.contains("invite via link") ||
+            combinedLower.contains("qr code") ||
             combinedLower.contains("new contact") ||
             combinedLower == "contacts on whatsapp" ||
             combinedLower == "frequently contacted"
@@ -783,7 +925,6 @@ class WhatsAppAccessibilityService : AccessibilityService() {
             combinedLower.contains("already added") ||
             combinedLower.contains("already in")
 
-        // Prefer clicking the selection circle / checkbox inside the row if present and clickable
         val circleNode =
           rowNodes.firstOrNull { n ->
             if (!n.isVisibleToUser) return@firstOrNull false
@@ -841,7 +982,11 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     editText.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     editText.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
     val existing = editText.text?.toString()?.trim().orEmpty()
-    if (existing.isNotEmpty() && !existing.contains("search", ignoreCase = true)) {
+    if (
+      existing.isNotEmpty() &&
+        !existing.contains("search", ignoreCase = true) &&
+        !existing.contains("name, number", ignoreCase = true)
+    ) {
       val clearArgs =
         Bundle().apply {
           putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")

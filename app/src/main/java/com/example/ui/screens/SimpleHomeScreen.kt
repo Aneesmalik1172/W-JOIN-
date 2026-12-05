@@ -55,6 +55,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -100,13 +101,14 @@ fun SimpleHomeScreen(
   onArrangeNumbers: (rawText: String, countryCode: String) -> Unit,
   onImportUri: (android.net.Uri, String) -> Unit,
   onSaveGroupName: (groupName: String, packageName: String) -> Unit,
-  onStartFromBeginning: (groupNameInput: String) -> Unit,
-  onResumeFromPaused: (groupNameInput: String) -> Unit,
+  onStartFromBeginning: (groupNameInput: String, batchLimit: Int?) -> Unit,
+  onResumeFromPaused: (groupNameInput: String, batchLimit: Int?) -> Unit,
   onStop: () -> Unit,
   onStepDelayChange: (Long) -> Unit,
   onRedeemKey: (String) -> Unit,
   onOpenWhatsAppSupport: () -> Unit,
   onSaveSupportWhatsApp: (String) -> Unit,
+  onToggleFloatingBubble: (Boolean) -> Unit,
   onDeleteNumber: (Long) -> Unit,
   onResetAllPending: () -> Unit,
   onClearAllNumbers: () -> Unit,
@@ -127,8 +129,11 @@ fun SimpleHomeScreen(
   var groupNameText by remember(uiState.targetGroup?.groupTitle) {
     mutableStateOf(uiState.targetGroup?.groupTitle.orEmpty())
   }
+  var batchLimitText by remember { mutableStateOf("") }
+  val parsedBatchLimit = batchLimitText.toIntOrNull()?.takeIf { it > 0 }
 
   var showAccessibilityDialog by remember { mutableStateOf(false) }
+  var showOutOfCreditsDialog by remember { mutableStateOf(false) }
   var showHistorySheet by remember { mutableStateOf(false) }
   var showSettingsSheet by remember { mutableStateOf(false) }
   var showWipeConfirm by remember { mutableStateOf(false) }
@@ -137,6 +142,7 @@ fun SimpleHomeScreen(
   var showAdminPasswordDialog by remember { mutableStateOf(false) }
   var showAdminPanelDialog by remember { mutableStateOf(false) }
   var keyInputText by remember { mutableStateOf("") }
+  var popupKeyInputText by remember { mutableStateOf("") }
 
   val filePicker =
     rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -428,7 +434,8 @@ fun SimpleHomeScreen(
         val auto = uiState.automation
         val nextPending = uiState.nextPendingEntry
         val credits = uiState.settings.creditsBalance
-        val runLimit = minOf(uiState.pendingCount, credits)
+        val userBatchCap = parsedBatchLimit ?: uiState.pendingCount
+        val runLimit = minOf(uiState.pendingCount, credits, userBatchCap)
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = MaterialTheme.shapes.large,
@@ -454,7 +461,7 @@ fun SimpleHomeScreen(
                     if (auto.isRunning) auto.step.label
                     else if (uiState.isPausedMidQueue && nextPending != null)
                       "Stopped · Next #${nextPending.orderIndex} (${nextPending.normalizedNumber})"
-                    else "List: ${uiState.pendingCount} pending · Batch cap: $runLimit ($credits cr)",
+                    else "List: ${uiState.pendingCount} pending · Will add: $runLimit ($credits cr)",
                   style = MaterialTheme.typography.titleMedium,
                   color =
                     if (auto.isRunning) MaterialTheme.colorScheme.primary
@@ -500,10 +507,12 @@ fun SimpleHomeScreen(
                 val resumeIdx = nextPending?.orderIndex ?: auto.currentOrderIndex.coerceAtLeast(1)
                 Button(
                   onClick = {
-                    if (!uiState.isAccessibilityEnabled) {
+                    if (credits <= 0 && uiState.selectedCount == 0) {
+                      showOutOfCreditsDialog = true
+                    } else if (!uiState.isAccessibilityEnabled) {
                       showAccessibilityDialog = true
                     } else {
-                      onResumeFromPaused(groupNameText)
+                      onResumeFromPaused(groupNameText, parsedBatchLimit)
                     }
                   },
                   enabled = uiState.whatsAppStatus.isInstalled && groupNameText.isNotBlank(),
@@ -515,10 +524,12 @@ fun SimpleHomeScreen(
                 }
                 OutlinedButton(
                   onClick = {
-                    if (!uiState.isAccessibilityEnabled) {
+                    if (credits <= 0) {
+                      showOutOfCreditsDialog = true
+                    } else if (!uiState.isAccessibilityEnabled) {
                       showAccessibilityDialog = true
                     } else {
-                      onStartFromBeginning(groupNameText)
+                      onStartFromBeginning(groupNameText, parsedBatchLimit)
                     }
                   },
                   enabled =
@@ -534,10 +545,12 @@ fun SimpleHomeScreen(
               } else {
                 Button(
                   onClick = {
-                    if (!uiState.isAccessibilityEnabled) {
+                    if (credits <= 0) {
+                      showOutOfCreditsDialog = true
+                    } else if (!uiState.isAccessibilityEnabled) {
                       showAccessibilityDialog = true
                     } else {
-                      onStartFromBeginning(groupNameText)
+                      onStartFromBeginning(groupNameText, parsedBatchLimit)
                     }
                   },
                   enabled =
@@ -556,36 +569,77 @@ fun SimpleHomeScreen(
         }
       }
 
-      // Arranged Numbers Header
+      // Arranged Numbers Header + Optional Editable Batch Limit
       item {
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text(
-            text = "Arranged Numbers (${uiState.totalCount})",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-          )
-          Row {
-            TextButton(
-              onClick = onResetAllPending,
-              enabled = uiState.phoneEntries.isNotEmpty(),
-              modifier = Modifier.testTag("reset_all_pending_btn"),
-            ) {
-              Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Reset")
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              text = "Arranged Numbers (${uiState.totalCount})",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onBackground,
+            )
+            Row {
+              TextButton(
+                onClick = onResetAllPending,
+                enabled = uiState.phoneEntries.isNotEmpty(),
+                modifier = Modifier.testTag("reset_all_pending_btn"),
+              ) {
+                Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Reset")
+              }
+              TextButton(
+                onClick = onClearAllNumbers,
+                enabled = uiState.phoneEntries.isNotEmpty(),
+                modifier = Modifier.testTag("clear_all_numbers_btn"),
+              ) {
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Clear")
+              }
             }
-            TextButton(
-              onClick = onClearAllNumbers,
-              enabled = uiState.phoneEntries.isNotEmpty(),
-              modifier = Modifier.testTag("clear_all_numbers_btn"),
+          }
+
+          Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, extended.borderSubtle),
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
             ) {
-              Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Clear")
+              Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                  text = "Batch Limit (Optional)",
+                  style = MaterialTheme.typography.labelLarge,
+                  color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                  text =
+                    if (parsedBatchLimit != null) {
+                      "Will add up to $parsedBatchLimit of ${uiState.pendingCount} pending, rest stay Pending"
+                    } else {
+                      "Blank = All ${uiState.pendingCount} pending (capped by ${uiState.settings.creditsBalance} credits)"
+                    },
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+              }
+              OutlinedTextField(
+                value = batchLimitText,
+                onValueChange = { batchLimitText = it.filter { ch -> ch.isDigit() } },
+                placeholder = { Text("All") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                modifier = Modifier.width(104.dp).testTag("batch_limit_input"),
+              )
             }
           }
         }
@@ -823,12 +877,12 @@ fun SimpleHomeScreen(
           }
         }
 
-        // Credits + Unique UID + Key Redeem Card + WhatsApp Support Icon
+        // Credits + Highlighted Key Purchase Banner + Unique UID + Key Redeem Card
         Surface(
           modifier = Modifier.fillMaxWidth(),
           shape = MaterialTheme.shapes.large,
           color = MaterialTheme.colorScheme.surfaceVariant,
-          border = BorderStroke(1.dp, extended.borderSubtle),
+          border = BorderStroke(1.5.dp, Color(0xFF25D366).copy(alpha = 0.65f)),
         ) {
           Column(
             modifier = Modifier.padding(14.dp),
@@ -857,20 +911,45 @@ fun SimpleHomeScreen(
                     else MaterialTheme.colorScheme.error,
                 )
               }
+            }
 
-              // WhatsApp Support Icon Button (no phone number text shown!)
-              Surface(
-                onClick = onOpenWhatsAppSupport,
-                shape = CircleShape,
-                color = Color(0xFF25D366),
-                modifier = Modifier.size(48.dp).testTag("whatsapp_support_icon_btn"),
+            // Highlighted Purchase Key via WhatsApp Icon (NO phone number shown as text!)
+            Surface(
+              onClick = onOpenWhatsAppSupport,
+              shape = MaterialTheme.shapes.medium,
+              color = Color(0xFF0E3A2A),
+              border = BorderStroke(1.5.dp, Color(0xFF25D366)),
+              modifier = Modifier.fillMaxWidth().testTag("whatsapp_support_highlight_card"),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
               ) {
-                Box(contentAlignment = Alignment.Center) {
-                  Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.Chat,
-                    contentDescription = "Message Admin on WhatsApp for Credits",
-                    tint = Color(0xFF052E16),
-                    modifier = Modifier.size(24.dp),
+                Surface(
+                  shape = CircleShape,
+                  color = Color(0xFF25D366),
+                  modifier = Modifier.size(44.dp).testTag("whatsapp_support_icon_btn"),
+                ) {
+                  Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                      imageVector = Icons.AutoMirrored.Rounded.Chat,
+                      contentDescription = "Purchase Key on WhatsApp",
+                      tint = Color(0xFF052E16),
+                      modifier = Modifier.size(22.dp),
+                    )
+                  }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = "Purchase Credit / PRO Key Here",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color(0xFF86EFAC),
+                  )
+                  Text(
+                    text = "Tap the WhatsApp icon to message Admin with your UID",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFD1FAE5),
                   )
                 }
               }
@@ -945,6 +1024,37 @@ fun SimpleHomeScreen(
           }
         }
 
+        // Hide / Show Floating Logo Bubble Toggle
+        Surface(
+          modifier = Modifier.fillMaxWidth(),
+          shape = MaterialTheme.shapes.medium,
+          color = MaterialTheme.colorScheme.surfaceVariant,
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+              Text(
+                text = "Floating Logo Bubble",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+              Text(
+                text = "Show W JOIN circular bubble over WhatsApp during automation",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+            Switch(
+              checked = uiState.settings.showFloatingBubble,
+              onCheckedChange = onToggleFloatingBubble,
+              modifier = Modifier.testTag("toggle_floating_bubble_switch"),
+            )
+          }
+        }
+
         Text(
           text = "Preferred Official WhatsApp App",
           style = MaterialTheme.typography.titleMedium,
@@ -1000,6 +1110,99 @@ fun SimpleHomeScreen(
         Spacer(Modifier.height(16.dp))
       }
     }
+  }
+
+  // Zero-Credits Popup Dialog with WhatsApp Purchase Icon & Quick Key Redeem
+  if (showOutOfCreditsDialog) {
+    AlertDialog(
+      onDismissRequest = { showOutOfCreditsDialog = false },
+      icon = {
+        Icon(
+          imageVector = Icons.Rounded.Token,
+          contentDescription = null,
+          tint = MaterialTheme.colorScheme.error,
+        )
+      },
+      title = { Text("Credits Finished — Purchase Key") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+          Text(
+            text = "Your credits are 0. Tap the WhatsApp button below to buy a Credit / PRO Key from Admin, then redeem it here.",
+            style = MaterialTheme.typography.bodyMedium,
+          )
+          Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            modifier = Modifier.fillMaxWidth(),
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text("Your UID", style = MaterialTheme.typography.labelSmall)
+                Text(
+                  text = uiState.settings.userUid.ifBlank { "Generating..." },
+                  style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                )
+              }
+              IconButton(
+                onClick = {
+                  val uid = uiState.settings.userUid
+                  if (uid.isNotBlank()) clipboard.setText(AnnotatedString(uid))
+                },
+                modifier = Modifier.testTag("out_of_credits_copy_uid_btn"),
+              ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy UID")
+              }
+            }
+          }
+
+          Button(
+            onClick = { onOpenWhatsAppSupport() },
+            colors =
+              ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF25D366),
+                contentColor = Color(0xFF052E16),
+              ),
+            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("out_of_credits_whatsapp_btn"),
+          ) {
+            Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = "WhatsApp Support")
+            Spacer(Modifier.width(8.dp))
+            Text("Purchase Key on WhatsApp", fontWeight = FontWeight.Bold)
+          }
+
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            OutlinedTextField(
+              value = popupKeyInputText,
+              onValueChange = { popupKeyInputText = it.uppercase() },
+              placeholder = { Text("Paste Key") },
+              singleLine = true,
+              modifier = Modifier.weight(1f).testTag("out_of_credits_key_input"),
+            )
+            Button(
+              onClick = {
+                onRedeemKey(popupKeyInputText)
+                popupKeyInputText = ""
+                showOutOfCreditsDialog = false
+              },
+              enabled = popupKeyInputText.isNotBlank(),
+              modifier = Modifier.height(52.dp).testTag("out_of_credits_redeem_btn"),
+            ) {
+              Text("Redeem")
+            }
+          }
+        }
+      },
+      confirmButton = {
+        TextButton(onClick = { showOutOfCreditsDialog = false }) { Text("Close") }
+      },
+    )
   }
 
   if (showAdminPasswordDialog) {

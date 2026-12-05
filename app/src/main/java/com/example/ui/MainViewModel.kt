@@ -208,7 +208,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     return groupName to pkg
   }
 
-  fun startFromBeginning(groupNameInput: String) {
+  fun startFromBeginning(groupNameInput: String, batchLimit: Int? = null) {
     val validated = validatePreconditions(groupNameInput) ?: return
     val state = uiState.value
     if (state.validCount == 0) {
@@ -217,19 +217,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     if (state.settings.creditsBalance <= 0) {
       viewModelScope.launch {
-        _events.emit("0 credits left. Open Settings to redeem a key or message Support.")
+        _events.emit("0 credits left. Purchase a Credit / PRO key via WhatsApp Support.")
       }
       return
     }
     val (groupName, pkg) = validated
     viewModelScope.launch {
       repo.saveTargetGroup(groupName, pkg)
-      val result = controller.startFromBeginning(groupTitle = groupName, packageName = pkg)
+      val result =
+        controller.startFromBeginning(
+          groupTitle = groupName,
+          packageName = pkg,
+          batchLimit = batchLimit,
+        )
       result.onFailure { err -> _events.emit(err.message ?: "Unable to start automation") }
     }
   }
 
-  fun resumeFromPaused(groupNameInput: String) {
+  fun resumeFromPaused(groupNameInput: String, batchLimit: Int? = null) {
     val validated = validatePreconditions(groupNameInput) ?: return
     val state = uiState.value
     if (state.pendingCount == 0 && state.selectedCount == 0) {
@@ -240,7 +245,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     if (state.settings.creditsBalance <= 0 && state.selectedCount == 0) {
       viewModelScope.launch {
-        _events.emit("0 credits left. Open Settings to redeem a key or message Support.")
+        _events.emit("0 credits left. Purchase a Credit / PRO key via WhatsApp Support.")
       }
       return
     }
@@ -248,7 +253,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     viewModelScope.launch {
       repo.saveTargetGroup(groupName, pkg)
       val result =
-        controller.resumeFromPaused(groupTitleOverride = groupName, packageNameOverride = pkg)
+        controller.resumeFromPaused(
+          groupTitleOverride = groupName,
+          packageNameOverride = pkg,
+          batchLimit = batchLimit,
+        )
       result.onFailure { err -> _events.emit(err.message ?: "Unable to resume automation") }
     }
   }
@@ -309,6 +318,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   fun updateStepDelayMs(delayMs: Long) {
     controller.setStepDelayMs(delayMs)
+  }
+
+  fun updateShowFloatingBubble(show: Boolean) {
+    viewModelScope.launch {
+      prefs.setShowFloatingBubble(show)
+      if (!show) {
+        FloatingControlService.dismiss(app)
+      } else if (uiState.value.automation.isRunning && WhatsAppDetector.canDrawOverlays(app)) {
+        FloatingControlService.start(app)
+      }
+    }
   }
 
   fun deleteNumber(id: Long) {

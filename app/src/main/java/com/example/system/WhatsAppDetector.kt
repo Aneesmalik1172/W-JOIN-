@@ -173,7 +173,7 @@ object WhatsAppDetector {
     creditsBalance: Int,
   ): Boolean {
     val message =
-      "Hello Admin, my W JOIN UID is $userUid (Credits: $creditsBalance). I want to request credits / PRO key."
+      "Assalam o Alaikum Admin, meri W JOIN UID: $userUid hai (Credits: $creditsBalance). Mujhe Credit / PRO Key purchase karni hai."
     val digits = supportNumber.filter { it.isDigit() }
     val installedPkg =
       inspectInstalledWhatsApp(context, preferredPackage).selectedPackage?.packageName

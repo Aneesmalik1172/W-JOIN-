@@ -27,6 +27,7 @@ data class UserSettings(
   val creditsBalance: Int = UserPreferencesRepository.DEFAULT_STARTING_CREDITS,
   val isProMember: Boolean = false,
   val supportWhatsAppNumber: String = "",
+  val showFloatingBubble: Boolean = true,
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -49,6 +50,7 @@ class UserPreferencesRepository(private val context: Context) {
     val CREDITS_BALANCE = intPreferencesKey("credits_balance")
     val IS_PRO_MEMBER = booleanPreferencesKey("is_pro_member")
     val SUPPORT_WA_NUMBER = stringPreferencesKey("support_wa_number")
+    val SHOW_FLOATING_BUBBLE = booleanPreferencesKey("show_floating_bubble")
   }
 
   val settingsFlow: Flow<UserSettings> =
@@ -68,6 +70,7 @@ class UserPreferencesRepository(private val context: Context) {
         creditsBalance = prefs[Keys.CREDITS_BALANCE] ?: DEFAULT_STARTING_CREDITS,
         isProMember = prefs[Keys.IS_PRO_MEMBER] ?: false,
         supportWhatsAppNumber = prefs[Keys.SUPPORT_WA_NUMBER].orEmpty(),
+        showFloatingBubble = prefs[Keys.SHOW_FLOATING_BUBBLE] ?: true,
       )
     }
 
@@ -127,6 +130,10 @@ class UserPreferencesRepository(private val context: Context) {
     context.dataStore.edit { it[Keys.SUPPORT_WA_NUMBER] = cleaned }
   }
 
+  suspend fun setShowFloatingBubble(show: Boolean) {
+    context.dataStore.edit { it[Keys.SHOW_FLOATING_BUBBLE] = show }
+  }
+
   suspend fun setDefaultCountryCode(code: String) {
     context.dataStore.edit { it[Keys.DEFAULT_COUNTRY_CODE] = code }
   }
@@ -160,11 +167,13 @@ class UserPreferencesRepository(private val context: Context) {
       val credits = prefs[Keys.CREDITS_BALANCE]
       val isPro = prefs[Keys.IS_PRO_MEMBER]
       val supportWa = prefs[Keys.SUPPORT_WA_NUMBER]
+      val showBubble = prefs[Keys.SHOW_FLOATING_BUBBLE]
       prefs.clear()
       if (!uid.isNullOrBlank()) prefs[Keys.USER_UID] = uid
       if (credits != null) prefs[Keys.CREDITS_BALANCE] = credits
       if (isPro != null) prefs[Keys.IS_PRO_MEMBER] = isPro
       if (!supportWa.isNullOrBlank()) prefs[Keys.SUPPORT_WA_NUMBER] = supportWa
+      if (showBubble != null) prefs[Keys.SHOW_FLOATING_BUBBLE] = showBubble
     }
   }
 }

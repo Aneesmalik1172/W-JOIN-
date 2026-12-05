@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -18,9 +19,12 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -35,13 +39,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class FloatingControlService : Service() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
   private var windowManager: WindowManager? = null
   private var overlayParams: WindowManager.LayoutParams? = null
-  private var overlayRoot: LinearLayout? = null
+  private var overlayRoot: FrameLayout? = null
+  private var circleBubbleView: FrameLayout? = null
+  private var expandedCard: LinearLayout? = null
+
   private var statusLabel: TextView? = null
   private var speedToggleButton: Button? = null
   private var primaryButton: Button? = null
@@ -50,11 +58,17 @@ class FloatingControlService : Service() {
   private var speedPanel: LinearLayout? = null
   private var customSpeedRow: LinearLayout? = null
   private var customSpeedInput: EditText? = null
+
+  private var isBubbleExpanded = false
   private var isSpeedPanelVisible = false
   private var isCustomEditOpen = false
+  private var bubbleAllowedBySettings = false
+
+  private val app: GroupFlowApplication
+    get() = application as GroupFlowApplication
 
   private val controller: AutomationController
-    get() = (application as GroupFlowApplication).automationController
+    get() = app.automationController
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -62,6 +76,18 @@ class FloatingControlService : Service() {
     super.onCreate()
     createNotificationChannel()
     windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+
+    scope.launch {
+      app.preferencesRepository.settingsFlow.collectLatest { settings ->
+        bubbleAllowedBySettings = settings.showFloatingBubble
+        if (!bubbleAllowedBySettings) {
+          removeOverlay()
+        } else if (overlayRoot == null && Settings.canDrawOverlays(this@FloatingControlService)) {
+          showOverlayIfPermitted()
+          updateOverlayAndNotification(controller.state.value)
+        }
+      }
+    }
 
     scope.launch {
       controller.state.collectLatest { state ->
@@ -82,7 +108,9 @@ class FloatingControlService : Service() {
       }
       else -> {
         startForegroundCompat(buildNotification(controller.state.value))
-        showOverlayIfPermitted()
+        if (bubbleAllowedBySettings) {
+          showOverlayIfPermitted()
+        }
       }
     }
     return START_STICKY
@@ -96,13 +124,51 @@ class FloatingControlService : Service() {
 
   private fun showOverlayIfPermitted() {
     if (overlayRoot != null) return
+    if (!bubbleAllowedBySettings) return
     if (!Settings.canDrawOverlays(this)) return
 
     val density = resources.displayMetrics.density
+    val rootHolder = FrameLayout(this)
+
+    // 1. Collapsed State: Circular W JOIN Logo Bubble (54dp)
+    val circleSize = (54 * density).toInt()
+    val circleContainer =
+      FrameLayout(this).apply {
+        layoutParams = FrameLayout.LayoutParams(circleSize, circleSize)
+        background =
+          GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.parseColor("#0B2F25"))
+            setStroke((2f * density).toInt(), Color.parseColor("#25D366"))
+          }
+        elevation = 12 * density
+        visibility = if (isBubbleExpanded) View.GONE else View.VISIBLE
+      }
+
+    val circleLogo =
+      ImageView(this).apply {
+        val pad = (4 * density).toInt()
+        layoutParams =
+          FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT,
+          ).apply { setMargins(pad, pad, pad, pad) }
+        setImageResource(R.drawable.img_wjoin_icon_fg)
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        clipToOutline = true
+        outlineProvider =
+          object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+              outline.setOval(0, 0, view.width, view.height)
+            }
+          }
+      }
+    circleContainer.addView(circleLogo)
+
+    // 2. Expanded State: Full Control Panel
     val padH = (10 * density).toInt()
     val padV = (8 * density).toInt()
-
-    val rootContainer =
+    val panelContainer =
       LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(padH, padV, padH, padV)
@@ -113,6 +179,7 @@ class FloatingControlService : Service() {
             setStroke((1.5f * density).toInt(), Color.parseColor("#25D366"))
           }
         elevation = 12 * density
+        visibility = if (isBubbleExpanded) View.VISIBLE else View.GONE
       }
 
     val topRow =
@@ -121,13 +188,29 @@ class FloatingControlService : Service() {
         gravity = Gravity.CENTER_VERTICAL
       }
 
+    val collapseLogoBtn =
+      ImageView(this).apply {
+        val sz = (28 * density).toInt()
+        layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = (6 * density).toInt() }
+        setImageResource(R.drawable.img_wjoin_icon_fg)
+        scaleType = ImageView.ScaleType.CENTER_CROP
+        clipToOutline = true
+        outlineProvider =
+          object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+              outline.setOval(0, 0, view.width, view.height)
+            }
+          }
+        setOnClickListener { toggleExpanded(false) }
+      }
+
     val infoText =
       TextView(this).apply {
         setTextColor(Color.parseColor("#F1F7F4"))
         textSize = 11.5f
         maxLines = 2
-        setPadding(0, 0, (8 * density).toInt(), 0)
-        text = "GroupFlow"
+        setPadding(0, 0, (6 * density).toInt(), 0)
+        text = "W JOIN"
       }
 
     val speedBtn =
@@ -171,8 +254,20 @@ class FloatingControlService : Service() {
         density = density,
       ) {
         controller.restartFromOverlay()
-      }.apply {
-        visibility = View.GONE
+      }.apply { visibility = View.GONE }
+
+    val minimizeBtn =
+      Button(this).apply {
+        text = "▾"
+        textSize = 12f
+        setTextColor(Color.parseColor("#97ACA3"))
+        minWidth = (28 * density).toInt()
+        minimumWidth = (28 * density).toInt()
+        minHeight = (30 * density).toInt()
+        minimumHeight = (30 * density).toInt()
+        setPadding((4 * density).toInt(), 0, (4 * density).toInt(), 0)
+        background = null
+        setOnClickListener { toggleExpanded(false) }
       }
 
     val dismissBtn =
@@ -180,10 +275,10 @@ class FloatingControlService : Service() {
         text = "✕"
         textSize = 12f
         setTextColor(Color.parseColor("#97ACA3"))
-        minWidth = (30 * density).toInt()
-        minimumWidth = (30 * density).toInt()
-        minHeight = (32 * density).toInt()
-        minimumHeight = (32 * density).toInt()
+        minWidth = (28 * density).toInt()
+        minimumWidth = (28 * density).toInt()
+        minHeight = (30 * density).toInt()
+        minimumHeight = (30 * density).toInt()
         setPadding((4 * density).toInt(), 0, (4 * density).toInt(), 0)
         background = null
         visibility = View.GONE
@@ -193,10 +288,12 @@ class FloatingControlService : Service() {
         }
       }
 
+    topRow.addView(collapseLogoBtn)
     topRow.addView(infoText)
-    topRow.addView(speedBtn, marginEndParams(density, 6))
-    topRow.addView(primaryBtn, marginEndParams(density, 6))
+    topRow.addView(speedBtn, marginEndParams(density, 5))
+    topRow.addView(primaryBtn, marginEndParams(density, 5))
     topRow.addView(restartBtn, marginEndParams(density, 4))
+    topRow.addView(minimizeBtn)
     topRow.addView(dismissBtn)
 
     // Speed Preset + Custom Panel (Row 2)
@@ -282,8 +379,11 @@ class FloatingControlService : Service() {
     speedContainer.addView(presetRow)
     speedContainer.addView(customRow)
 
-    rootContainer.addView(topRow)
-    rootContainer.addView(speedContainer)
+    panelContainer.addView(topRow)
+    panelContainer.addView(speedContainer)
+
+    rootHolder.addView(circleContainer)
+    rootHolder.addView(panelContainer)
 
     val layoutType =
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -303,37 +403,58 @@ class FloatingControlService : Service() {
         )
         .apply {
           gravity = Gravity.TOP or Gravity.END
-          x = (12 * density).toInt()
-          y = (128 * density).toInt()
+          x = (14 * density).toInt()
+          y = (132 * density).toInt()
         }
 
+    // Drag anywhere + Tap circle to expand!
     var initialX = 0
     var initialY = 0
     var touchX = 0f
     var touchY = 0f
-    rootContainer.setOnTouchListener { _, event ->
-      when (event.action) {
-        MotionEvent.ACTION_DOWN -> {
-          initialX = params.x
-          initialY = params.y
-          touchX = event.rawX
-          touchY = event.rawY
-          true
+    var moved = false
+
+    val dragTouchListener =
+      View.OnTouchListener { _, event ->
+        when (event.action) {
+          MotionEvent.ACTION_DOWN -> {
+            initialX = params.x
+            initialY = params.y
+            touchX = event.rawX
+            touchY = event.rawY
+            moved = false
+            true
+          }
+          MotionEvent.ACTION_MOVE -> {
+            val dx = (event.rawX - touchX).toInt()
+            val dy = (event.rawY - touchY).toInt()
+            if (abs(dx) > 10 || abs(dy) > 10) {
+              moved = true
+              params.x = initialX - dx
+              params.y = initialY + dy
+              runCatching { windowManager?.updateViewLayout(rootHolder, params) }
+            }
+            true
+          }
+          MotionEvent.ACTION_UP -> {
+            if (!moved && !isBubbleExpanded) {
+              toggleExpanded(true)
+            }
+            true
+          }
+          else -> false
         }
-        MotionEvent.ACTION_MOVE -> {
-          params.x = initialX - (event.rawX - touchX).toInt()
-          params.y = initialY + (event.rawY - touchY).toInt()
-          runCatching { windowManager?.updateViewLayout(rootContainer, params) }
-          true
-        }
-        else -> false
       }
-    }
+
+    circleContainer.setOnTouchListener(dragTouchListener)
+    panelContainer.setOnTouchListener(dragTouchListener)
 
     runCatching {
-      windowManager?.addView(rootContainer, params)
+      windowManager?.addView(rootHolder, params)
       overlayParams = params
-      overlayRoot = rootContainer
+      overlayRoot = rootHolder
+      circleBubbleView = circleContainer
+      expandedCard = panelContainer
       statusLabel = infoText
       speedToggleButton = speedBtn
       primaryButton = primaryBtn
@@ -342,6 +463,22 @@ class FloatingControlService : Service() {
       speedPanel = speedContainer
       customSpeedRow = customRow
       customSpeedInput = customEdit
+    }
+  }
+
+  private fun toggleExpanded(expand: Boolean) {
+    isBubbleExpanded = expand
+    if (!expand) {
+      isSpeedPanelVisible = false
+      isCustomEditOpen = false
+      speedPanel?.visibility = View.GONE
+      customSpeedRow?.visibility = View.GONE
+      setOverlayFocusable(false)
+    }
+    circleBubbleView?.visibility = if (expand) View.GONE else View.VISIBLE
+    expandedCard?.visibility = if (expand) View.VISIBLE else View.GONE
+    overlayRoot?.let { root ->
+      overlayParams?.let { p -> runCatching { windowManager?.updateViewLayout(root, p) } }
     }
   }
 
@@ -370,11 +507,11 @@ class FloatingControlService : Service() {
       textSize = 11f
       isAllCaps = false
       setTextColor(Color.parseColor(textHex))
-      minWidth = (44 * density).toInt()
-      minimumWidth = (44 * density).toInt()
+      minWidth = (42 * density).toInt()
+      minimumWidth = (42 * density).toInt()
       minHeight = (32 * density).toInt()
       minimumHeight = (32 * density).toInt()
-      setPadding((9 * density).toInt(), (2 * density).toInt(), (9 * density).toInt(), (2 * density).toInt())
+      setPadding((8 * density).toInt(), (2 * density).toInt(), (8 * density).toInt(), (2 * density).toInt())
       background =
         GradientDrawable().apply {
           setColor(Color.parseColor(bgHex))
@@ -466,6 +603,8 @@ class FloatingControlService : Service() {
     overlayRoot?.let { view -> runCatching { windowManager?.removeView(view) } }
     overlayRoot = null
     overlayParams = null
+    circleBubbleView = null
+    expandedCard = null
     statusLabel = null
     speedToggleButton = null
     primaryButton = null

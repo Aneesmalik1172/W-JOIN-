@@ -56,6 +56,11 @@ class AutomationController(
   @Volatile var selectedCountInRun: Int = 0
     private set
 
+  @Volatile var activeBatchCap: Int = Int.MAX_VALUE
+    private set
+
+  @Volatile private var savedBatchLimit: Int? = null
+
   init {
     preferencesRepository?.let { prefs ->
       scope.launch {
@@ -115,6 +120,7 @@ class AutomationController(
   suspend fun startFromBeginning(
     groupTitle: String,
     packageName: String,
+    batchLimit: Int? = null,
   ): Result<Unit> {
     if (groupTitle.isBlank()) {
       return Result.failure(IllegalStateException("Please enter the WhatsApp group name first."))
@@ -122,7 +128,7 @@ class AutomationController(
     val credits = preferencesRepository?.getCreditsBalance() ?: _state.value.creditsRemaining
     if (credits <= 0) {
       return Result.failure(
-        IllegalStateException("0 credits left. Redeem a key or tap WhatsApp Support in Settings.")
+        IllegalStateException("0 credits left. Purchase a Credit / PRO key via WhatsApp Support.")
       )
     }
     repository.resetAllToPending()
@@ -134,9 +140,14 @@ class AutomationController(
     pendingQueue = pending
     queueCursor = 0
     selectedCountInRun = 0
+    val cleanUserLimit = batchLimit?.takeIf { it > 0 }
+    savedBatchLimit = cleanUserLimit
+    val userCap = cleanUserLimit ?: Int.MAX_VALUE
+    val effectiveBatchCap = minOf(pending.size, credits, userCap)
+    activeBatchCap = effectiveBatchCap
+
     val first = pending.first()
     val cleanTitle = groupTitle.trim()
-    val effectiveBatchCap = minOf(pending.size, credits)
 
     val newState =
       LiveAutomationState(
@@ -153,7 +164,7 @@ class AutomationController(
         stepDelayMs = _stepDelayMs.value,
         creditsRemaining = credits,
         isProMember = _state.value.isProMember,
-        statusMessage = "Starting from #1 (Max $effectiveBatchCap with $credits credits)...",
+        statusMessage = "Starting from #1 (Max $effectiveBatchCap · $credits credits)...",
       )
     _state.value = newState
     persistSession(newState)
@@ -171,6 +182,7 @@ class AutomationController(
   suspend fun resumeFromPaused(
     groupTitleOverride: String? = null,
     packageNameOverride: String? = null,
+    batchLimit: Int? = null,
   ): Result<Unit> {
     val cur = _state.value
     val savedGroup = repository.getTargetGroup()
@@ -199,24 +211,38 @@ class AutomationController(
     }
     if (credits <= 0 && selectedSoFar == 0) {
       return Result.failure(
-        IllegalStateException("0 credits left. Redeem a key or tap WhatsApp Support in Settings.")
+        IllegalStateException("0 credits left. Purchase a Credit / PRO key via WhatsApp Support.")
       )
     }
+
+    val effectiveUserLimit =
+      if (batchLimit != null) {
+        val clean = batchLimit.takeIf { it > 0 }
+        savedBatchLimit = clean
+        clean
+      } else {
+        savedBatchLimit
+      }
+    val remainingUserCap =
+      if (effectiveUserLimit != null) (effectiveUserLimit - selectedSoFar).coerceAtLeast(0)
+      else Int.MAX_VALUE
+    val remainingCap = minOf(pending.size, credits.coerceAtLeast(0), remainingUserCap)
+    val totalInBatch = selectedSoFar + remainingCap
 
     pendingQueue = pending
     queueCursor = 0
     selectedCountInRun = selectedSoFar
+    activeBatchCap = totalInBatch
 
+    val reachedLimit = pending.isEmpty() || credits <= 0 || selectedSoFar >= activeBatchCap
     val resumeTargetStep =
       when {
-        (pending.isEmpty() || credits <= 0) && selectedSoFar > 0 -> AutomationStep.CLICK_CONFIRM_ADD
+        reachedLimit && selectedSoFar > 0 -> AutomationStep.CLICK_CONFIRM_ADD
         cur.resumeStep in resumableSteps -> cur.resumeStep
         else -> AutomationStep.CLICK_HOME_SEARCH
       }
 
-    val nextEntry = if (credits > 0) pending.firstOrNull() else null
-    val remainingCap = minOf(pending.size, credits.coerceAtLeast(0))
-    val totalInBatch = selectedSoFar + remainingCap
+    val nextEntry = if (!reachedLimit) pending.firstOrNull() else null
     val processedSoFar =
       if (cur.totalPendingInBatch > 0 && cur.processedCount > 0) cur.processedCount
       else selectedSoFar
@@ -238,7 +264,7 @@ class AutomationController(
         isProMember = cur.isProMember,
         statusMessage =
           if (nextEntry != null) "Resuming from #${nextEntry.orderIndex}: ${nextEntry.normalizedNumber}"
-          else "Credit limit reached · Confirming Add Members...",
+          else "Limit reached ($selectedSoFar selected) · Confirming Add Members...",
       )
     _state.value = newState
     persistSession(newState)
@@ -258,7 +284,7 @@ class AutomationController(
   }
 
   fun resumeFromOverlay() {
-    scope.launch { resumeFromPaused() }
+    scope.launch { resumeFromPaused(batchLimit = savedBatchLimit) }
   }
 
   fun restartFromOverlay() {
@@ -270,7 +296,7 @@ class AutomationController(
         s.targetPackageName.ifBlank {
           savedGroup?.packageName ?: WhatsAppDetector.PACKAGE_WHATSAPP
         }
-      startFromBeginning(group, pkg)
+      startFromBeginning(group, pkg, batchLimit = savedBatchLimit)
     }
   }
 
@@ -350,7 +376,7 @@ class AutomationController(
     queueCursor++
     val nextProcessed = cur.processedCount + 1
     val nextEntry = pendingQueue.getOrNull(queueCursor)
-    val canContinue = nextEntry != null && creditsAfter > 0
+    val canContinue = nextEntry != null && creditsAfter > 0 && selectedCountInRun < activeBatchCap
 
     return if (canContinue) {
       val updated =
@@ -368,10 +394,13 @@ class AutomationController(
       true
     } else {
       val reasonMsg =
-        if (nextEntry != null && creditsAfter <= 0) {
-          "Credit limit reached ($selectedCountInRun selected). Tapping Add Members..."
-        } else {
-          "All selected! Tapping green Add button..."
+        when {
+          nextEntry != null && creditsAfter <= 0 ->
+            "Credit limit reached ($selectedCountInRun selected). Tapping Add Members..."
+          nextEntry != null && selectedCountInRun >= activeBatchCap ->
+            "Batch limit ($activeBatchCap) reached! Tapping Add Members..."
+          else ->
+            "All selected! Tapping green Add button..."
         }
       val updated =
         cur.copy(
@@ -386,6 +415,29 @@ class AutomationController(
       persistSession(updated)
       false
     }
+  }
+
+  internal fun seedBatchQueueForTest(
+    pending: List<PhoneEntryEntity>,
+    credits: Int,
+    batchLimit: Int?,
+    groupTitle: String = "Test Group",
+  ) {
+    pendingQueue = pending
+    queueCursor = 0
+    selectedCountInRun = 0
+    val userCap = batchLimit?.takeIf { it > 0 } ?: Int.MAX_VALUE
+    activeBatchCap = minOf(pending.size, credits, userCap)
+    _state.value =
+      LiveAutomationState(
+        isRunning = true,
+        step = AutomationStep.TYPE_MEMBER_NUMBER,
+        targetGroupTitle = groupTitle,
+        currentEntry = pending.firstOrNull(),
+        currentOrderIndex = pending.firstOrNull()?.orderIndex ?: 0,
+        totalPendingInBatch = activeBatchCap,
+        creditsRemaining = credits,
+      )
   }
 
   suspend fun finishBatchConfirmed() {

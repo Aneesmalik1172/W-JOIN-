@@ -150,4 +150,47 @@ class ExampleRobolectricTest {
     repo.markKeyRedeemed(validA.normalizedKey, validA.credits, validA.isPro)
     assertTrue(repo.isKeyRedeemed(validA.normalizedKey))
   }
+
+  @Test
+  fun `optional batch limit stops at target count and preserves remaining pending numbers`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val controller = com.example.service.AutomationController(context, repo)
+
+    repo.pasteAndArrangeNumbers("+923001112233\n+923004445566\n+923007778899", "+92")
+    val entries = repo.getPendingValidEntries()
+    assertEquals(3, entries.size)
+
+    controller.seedBatchQueueForTest(
+      pending = entries,
+      credits = 25,
+      batchLimit = 2,
+      groupTitle = "Test Group",
+    )
+    assertEquals(2, controller.activeBatchCap)
+
+    val firstContinue = controller.recordCurrentNumberResult(OperationStatus.SELECTED, "Selected")
+    assertTrue(firstContinue)
+    val secondContinue = controller.recordCurrentNumberResult(OperationStatus.SELECTED, "Selected")
+    assertTrue(!secondContinue)
+    assertEquals(
+      com.example.data.local.AutomationStep.CLICK_CONFIRM_ADD,
+      controller.state.value.step,
+    )
+
+    val remainingPending = repo.getPendingValidEntries()
+    assertEquals(1, remainingPending.size)
+    assertEquals(3, remainingPending.first().orderIndex)
+  }
+
+  @Test
+  fun `hidden support whatsapp number resource and floating bubble preference work`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    assertEquals("923462455545", context.getString(R.string.support_whatsapp_number))
+
+    val prefs = com.example.data.preferences.UserPreferencesRepository(context)
+    prefs.setShowFloatingBubble(false)
+    assertTrue(!prefs.settingsFlow.first().showFloatingBubble)
+    prefs.setShowFloatingBubble(true)
+    assertTrue(prefs.settingsFlow.first().showFloatingBubble)
+  }
 }

@@ -101,6 +101,7 @@ fun WJoinApp(viewModel: MainViewModel = viewModel()) {
           onRedeemKey = viewModel::redeemCreditKey,
           onOpenWhatsAppSupport = viewModel::openWhatsAppSupport,
           onSaveSupportWhatsApp = viewModel::updateSupportWhatsAppNumber,
+          onToggleFloatingBubble = viewModel::updateShowFloatingBubble,
           onDeleteNumber = viewModel::deleteNumber,
           onResetAllPending = viewModel::resetAllPending,
           onClearAllNumbers = viewModel::clearAllNumbers,
