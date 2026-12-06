@@ -618,23 +618,27 @@ class FloatingControlService : Service() {
   }
 
   private fun stopForegroundAndSelf() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-      stopForeground(STOP_FOREGROUND_REMOVE)
-    } else {
-      @Suppress("DEPRECATION") stopForeground(true)
+    runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+      } else {
+        @Suppress("DEPRECATION") stopForeground(true)
+      }
     }
-    stopSelf()
+    runCatching { stopSelf() }
   }
 
   private fun startForegroundCompat(notification: Notification) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      startForeground(
-        NOTIFICATION_ID,
-        notification,
-        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
-      )
-    } else {
-      startForeground(NOTIFICATION_ID, notification)
+    runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        startForeground(
+          NOTIFICATION_ID,
+          notification,
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
+      } else {
+        startForeground(NOTIFICATION_ID, notification)
+      }
     }
   }
 
@@ -684,14 +688,16 @@ class FloatingControlService : Service() {
 
   private fun createNotificationChannel() {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-      val channel =
-        NotificationChannel(
-          getString(R.string.notif_channel_id),
-          getString(R.string.notif_channel_name),
-          NotificationManager.IMPORTANCE_LOW,
-        ).apply { description = getString(R.string.notif_channel_desc) }
-      val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      nm.createNotificationChannel(channel)
+      runCatching {
+        val channel =
+          NotificationChannel(
+            getString(R.string.notif_channel_id),
+            getString(R.string.notif_channel_name),
+            NotificationManager.IMPORTANCE_LOW,
+          ).apply { description = getString(R.string.notif_channel_desc) }
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(channel)
+      }
     }
   }
 
@@ -707,17 +713,17 @@ class FloatingControlService : Service() {
     fun start(context: Context) {
       val intent =
         Intent(context, FloatingControlService::class.java).apply { action = ACTION_START }
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        context.startForegroundService(intent)
-      } else {
-        context.startService(intent)
+      runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          context.startForegroundService(intent)
+        } else {
+          context.startService(intent)
+        }
       }
     }
 
     fun dismiss(context: Context) {
-      val intent =
-        Intent(context, FloatingControlService::class.java).apply { action = ACTION_DISMISS }
-      runCatching { context.startService(intent) }
+      runCatching { context.stopService(Intent(context, FloatingControlService::class.java)) }
     }
   }
 }

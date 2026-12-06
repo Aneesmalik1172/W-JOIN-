@@ -192,5 +192,10 @@ class ExampleRobolectricTest {
     assertTrue(!prefs.settingsFlow.first().showFloatingBubble)
     prefs.setShowFloatingBubble(true)
     assertTrue(prefs.settingsFlow.first().showFloatingBubble)
+
+    assertEquals(
+      com.example.system.WhatsAppDetector.AccessibilityState.DISABLED,
+      com.example.system.WhatsAppDetector.inspectAccessibilityState(context),
+    )
   }
 }

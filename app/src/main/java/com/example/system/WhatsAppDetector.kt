@@ -93,29 +93,46 @@ object WhatsAppDetector {
     }
   }
 
-  fun isAccessibilityServiceEnabled(context: Context): Boolean {
+  enum class AccessibilityState {
+    ACTIVE,
+    NEEDS_RECONNECT,
+    DISABLED,
+  }
+
+  fun inspectAccessibilityState(context: Context): AccessibilityState {
+    if (WhatsAppAccessibilityService.instance != null) {
+      return AccessibilityState.ACTIVE
+    }
     val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
     val expected = ComponentName(context, WhatsAppAccessibilityService::class.java)
     val enabledServices =
-      am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+      runCatching {
+        am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+      }.getOrDefault(emptyList())
     if (
       enabledServices.any {
         val si = it.resolveInfo?.serviceInfo
         si != null && si.packageName == expected.packageName && si.name == expected.className
       }
     ) {
-      return true
+      return AccessibilityState.ACTIVE
     }
     val settingValue =
       Settings.Secure.getString(
         context.contentResolver,
         Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-      ) ?: return false
+      ) ?: return AccessibilityState.DISABLED
     val flatName = expected.flattenToString()
     val shortName = expected.flattenToShortString()
-    return settingValue.split(':').any {
-      it.equals(flatName, ignoreCase = true) || it.equals(shortName, ignoreCase = true)
-    }
+    val inSettings =
+      settingValue.split(':').any {
+        it.equals(flatName, ignoreCase = true) || it.equals(shortName, ignoreCase = true)
+      }
+    return if (inSettings) AccessibilityState.NEEDS_RECONNECT else AccessibilityState.DISABLED
+  }
+
+  fun isAccessibilityServiceEnabled(context: Context): Boolean {
+    return inspectAccessibilityState(context) == AccessibilityState.ACTIVE
   }
 
   fun openAccessibilitySettings(context: Context) {

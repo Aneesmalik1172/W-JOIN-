@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 
 class WhatsAppAccessibilityService : AccessibilityService() {
 
-  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private var driverJob: Job? = null
   private var stepAttempts = 0
   private var lastStep: AutomationStep = AutomationStep.IDLE
@@ -32,33 +32,41 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     get() = (application as GroupFlowApplication).automationController
 
   override fun onServiceConnected() {
-    super.onServiceConnected()
-    instance = this
-    if (controller.state.value.isRunning) {
-      ensureDriverRunning()
+    runCatching {
+      super.onServiceConnected()
+      instance = this
+      if (controller.state.value.isRunning) {
+        ensureDriverRunning()
+      }
     }
   }
 
   override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-    val pkg = event?.packageName?.toString() ?: rootInActiveWindow?.packageName?.toString()
-    if (!isWhatsAppPackage(pkg)) {
-      return
-    }
-    if (controller.state.value.isRunning) {
-      ensureDriverRunning()
+    runCatching {
+      val pkg = event?.packageName?.toString() ?: rootInActiveWindow?.packageName?.toString()
+      if (!isWhatsAppPackage(pkg)) {
+        return
+      }
+      if (controller.state.value.isRunning) {
+        ensureDriverRunning()
+      }
     }
   }
 
   fun nudge() {
-    if (controller.state.value.isRunning) {
-      ensureDriverRunning()
+    runCatching {
+      if (controller.state.value.isRunning) {
+        ensureDriverRunning()
+      }
     }
   }
 
   fun isWhatsAppCurrentlyVisible(): Boolean {
-    val activePkg = rootInActiveWindow?.packageName?.toString()
-    if (isWhatsAppPackage(activePkg)) return true
-    return collectWhatsAppRoots().isNotEmpty()
+    return runCatching {
+      val activePkg = rootInActiveWindow?.packageName?.toString()
+      if (isWhatsAppPackage(activePkg)) return true
+      collectWhatsAppRoots().isNotEmpty()
+    }.getOrDefault(false)
   }
 
   private fun isWhatsAppPackage(pkg: String?): Boolean {
@@ -68,13 +76,13 @@ class WhatsAppAccessibilityService : AccessibilityService() {
 
   /**
    * Collects ALL visible WhatsApp window roots (including ListPopupWindow overflow menus and
-   * confirmation AlertDialogs that live in separate AccessibilityWindows outside rootInActiveWindow).
+   * confirmation AlertDialogs that live in separate AccessibilityWindows or report null packageName).
    */
   private fun collectWhatsAppRoots(): List<AccessibilityNodeInfo> {
     val roots = mutableListOf<AccessibilityNodeInfo>()
     val seenHashes = HashSet<Int>()
 
-    // 1. Inspect interactive windows (sub-panels / popup menus / dialogs first)
+    val activeRoot = runCatching { rootInActiveWindow }.getOrNull()
     val interactiveWindows =
       runCatching { windows }.getOrNull().orEmpty().sortedByDescending { win ->
         when (win.type) {
@@ -83,19 +91,31 @@ class WhatsAppAccessibilityService : AccessibilityService() {
           else -> 0
         }
       }
+
+    val whatsAppIsForeground =
+      isWhatsAppPackage(activeRoot?.packageName?.toString()) ||
+        interactiveWindows.any { win ->
+          isWhatsAppPackage(runCatching { win.root?.packageName?.toString() }.getOrNull())
+        }
+
     for (win in interactiveWindows) {
       val r = runCatching { win.root }.getOrNull() ?: continue
-      if (isWhatsAppPackage(r.packageName?.toString())) {
+      val winPkg = runCatching { r.packageName?.toString() }.getOrNull()
+      val isPopupInForegroundSession =
+        whatsAppIsForeground &&
+          winPkg.isNullOrBlank() &&
+          (win.type == AccessibilityWindowInfo.TYPE_APPLICATION ||
+            win.type == AccessibilityWindowInfo.TYPE_SYSTEM)
+      if (isWhatsAppPackage(winPkg) || isPopupInForegroundSession) {
         val id = System.identityHashCode(r)
         if (seenHashes.add(id)) roots.add(r)
       }
     }
 
-    // 2. Always include rootInActiveWindow as fallback
-    val active = rootInActiveWindow
-    if (active != null && isWhatsAppPackage(active.packageName?.toString())) {
-      if (roots.none { it == active }) {
-        roots.add(active)
+    if (activeRoot != null && isWhatsAppPackage(runCatching { activeRoot.packageName?.toString() }.getOrNull())) {
+      val activeId = System.identityHashCode(activeRoot)
+      if (seenHashes.add(activeId) && roots.none { it == activeRoot }) {
+        roots.add(activeRoot)
       }
     }
     return roots
@@ -109,14 +129,19 @@ class WhatsAppAccessibilityService : AccessibilityService() {
           delay(200)
           while (controller.state.value.isRunning) {
             val stepDelay = controller.stepDelayMs.value.coerceIn(150L, 5000L)
-            val roots = collectWhatsAppRoots()
-            if (roots.isNotEmpty()) {
-              processCurrentStep(roots, stepDelay)
+            try {
+              val roots = collectWhatsAppRoots()
+              if (roots.isNotEmpty()) {
+                processCurrentStep(roots, stepDelay)
+              }
+            } catch (t: Throwable) {
+              if (t is kotlinx.coroutines.CancellationException) throw t
+              // Guard against transient window/node detachments so AccessibilityService never crashes
             }
             delay(stepDelay)
           }
-        } catch (_: Exception) {
-          // Guard against transient window/node detachments while WhatsApp animates
+        } catch (t: Throwable) {
+          if (t is kotlinx.coroutines.CancellationException) throw t
         } finally {
           driverJob = null
         }
@@ -124,13 +149,23 @@ class WhatsAppAccessibilityService : AccessibilityService() {
   }
 
   override fun onInterrupt() {
-    controller.stopAutomation(byUser = false)
+    runCatching { controller.stopAutomation(byUser = false) }
+  }
+
+  override fun onUnbind(intent: android.content.Intent?): Boolean {
+    runCatching {
+      driverJob?.cancel()
+      if (instance === this) instance = null
+    }
+    return super.onUnbind(intent)
   }
 
   override fun onDestroy() {
-    instance = null
-    driverJob?.cancel()
-    serviceScope.cancel()
+    runCatching {
+      if (instance === this) instance = null
+      driverJob?.cancel()
+      serviceScope.cancel()
+    }
     super.onDestroy()
   }
 
@@ -343,18 +378,32 @@ class WhatsAppAccessibilityService : AccessibilityService() {
 
     // Search ALL WhatsApp windows (including ListPopupWindow menu!) for "Add members"
     val addMembersNode = findMenuOrButtonAddMembers(roots)
-    if (addMembersNode != null && clickNodeOrCenter(addMembersNode)) {
-      delay(maxOf(stepDelay, 380L))
-      controller.updateStep(AutomationStep.OPEN_MEMBER_SEARCH, "Opening member search...")
-      return
+    if (addMembersNode != null) {
+      val tapped =
+        if (stepAttempts % 2 == 0) {
+          tapCenterGesture(addMembersNode) || clickNodeOrCenter(addMembersNode)
+        } else {
+          clickNodeOrCenter(addMembersNode) || tapCenterGesture(addMembersNode)
+        }
+      if (tapped) {
+        delay(maxOf(stepDelay, 480L))
+        val postRoots = collectWhatsAppRoots()
+        val menuStillOpen = findMenuOrButtonAddMembers(postRoots) != null
+        val pickerOpen = postRoots.any { isOnAddMembersPickerScreen(it) }
+        if (pickerOpen || !menuStillOpen) {
+          controller.updateStep(AutomationStep.OPEN_MEMBER_SEARCH, "Opening member search...")
+        }
+        return
+      }
     }
 
     // Fallback for WhatsApp variants where "Add members" is inside "Group info"
     if (!triedGroupInfoFallback && stepAttempts >= 4) {
       val groupInfoMenuItem =
         roots.firstNotNullOfOrNull { findNodeByTextExact(it, listOf("Group info", "Group settings")) }
-      if (groupInfoMenuItem != null && clickNodeOrCenter(groupInfoMenuItem)) {
+      if (groupInfoMenuItem != null && (tapCenterGesture(groupInfoMenuItem) || clickNodeOrCenter(groupInfoMenuItem))) {
         triedGroupInfoFallback = true
+        delay(maxOf(stepDelay, 400L))
         return
       }
     }
@@ -367,18 +416,26 @@ class WhatsAppAccessibilityService : AccessibilityService() {
       }
     }
 
-    // If popup closed unexpectedly before clicking, re-tap 3-dot button after 3 failed attempts
-    if (!triedGroupInfoFallback && stepAttempts == 3) {
+    // Only re-tap 3-dot button if the popup menu is NOT currently open
+    val anyMenuVisible =
+      roots.any { findNodeByTextExact(it, listOf("Group info", "Mute notifications", "Group media")) != null }
+    if (!triedGroupInfoFallback && !anyMenuVisible && stepAttempts == 3) {
       roots.firstNotNullOfOrNull { findThreeDotOverflowButton(it) }?.let { clickNodeOrCenter(it) }
       return
     }
 
-    if (stepAttempts >= 12) {
+    if (stepAttempts >= 14) {
       controller.stopWithError("Add Members option not found. Verify you are an admin of this group.")
     }
   }
 
   private fun handleOpenMemberSearch(roots: List<AccessibilityNodeInfo>) {
+    // If 3-dot popup menu is still visible on screen, go back and tap "Add members" cleanly
+    if (findMenuOrButtonAddMembers(roots) != null && roots.none { isOnAddMembersPickerScreen(it) }) {
+      controller.updateStep(AutomationStep.CLICK_ADD_MEMBERS, "Tapping Add Members in menu...")
+      return
+    }
+
     val existingEdit = roots.firstNotNullOfOrNull { findTopSearchEditText(it) }
     if (existingEdit != null) {
       val entry = controller.state.value.currentEntry
@@ -404,7 +461,7 @@ class WhatsAppAccessibilityService : AccessibilityService() {
         AutomationStep.TYPE_MEMBER_NUMBER,
         "Entering #${entry?.orderIndex ?: 1}: ${entry?.normalizedNumber.orEmpty()}",
       )
-    } else if (stepAttempts > 10) {
+    } else if (stepAttempts > 12) {
       controller.stopWithError("Could not open search bar inside Add Members screen.")
     }
   }
@@ -554,13 +611,18 @@ class WhatsAppAccessibilityService : AccessibilityService() {
 
   private fun collectAllNodes(root: AccessibilityNodeInfo): List<AccessibilityNodeInfo> {
     val result = mutableListOf<AccessibilityNodeInfo>()
+    val visited = HashSet<Int>(128)
     val stack = ArrayDeque<AccessibilityNodeInfo>()
     stack.add(root)
-    while (stack.isNotEmpty()) {
+    val maxNodes = 700
+    while (stack.isNotEmpty() && result.size < maxNodes) {
       val n = stack.removeFirst()
+      val id = System.identityHashCode(n)
+      if (!visited.add(id)) continue
       result.add(n)
-      for (i in 0 until n.childCount) {
-        n.getChild(i)?.let { stack.addLast(it) }
+      val count = runCatching { n.childCount }.getOrDefault(0).coerceAtMost(80)
+      for (i in 0 until count) {
+        runCatching { n.getChild(i) }.getOrNull()?.let { stack.addLast(it) }
       }
     }
     return result
@@ -773,17 +835,29 @@ class WhatsAppAccessibilityService : AccessibilityService() {
 
   private fun findMenuOrButtonAddMembers(roots: List<AccessibilityNodeInfo>): AccessibilityNodeInfo? {
     for (root in roots) {
-      val match =
-        collectAllNodes(root).firstOrNull { node ->
+      val nodes = collectAllNodes(root)
+      val exact =
+        nodes.firstOrNull { node ->
           if (!node.isVisibleToUser) return@firstOrNull false
-          val txt = node.text?.toString()?.trim()?.lowercase().orEmpty()
-          val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+          val txt = node.text?.toString()?.replace('\u00A0', ' ')?.trim()?.lowercase().orEmpty()
+          val desc = node.contentDescription?.toString()?.replace('\u00A0', ' ')?.trim()?.lowercase().orEmpty()
           txt == "add members" ||
             txt == "add participants" ||
             desc == "add members" ||
             desc == "add participants"
         }
-      if (match != null) return match
+      if (exact != null) return exact
+
+      val prefix =
+        nodes.firstOrNull { node ->
+          if (!node.isVisibleToUser) return@firstOrNull false
+          val txt = node.text?.toString()?.replace('\u00A0', ' ')?.trim()?.lowercase().orEmpty()
+          val desc = node.contentDescription?.toString()?.replace('\u00A0', ' ')?.trim()?.lowercase().orEmpty()
+          txt.startsWith("add members") ||
+            txt.startsWith("add participants") ||
+            desc.startsWith("add members")
+        }
+      if (prefix != null) return prefix
     }
     return null
   }
@@ -1011,25 +1085,44 @@ class WhatsAppAccessibilityService : AccessibilityService() {
     editText.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
   }
 
-  private fun clickNodeOrCenter(node: AccessibilityNodeInfo): Boolean {
-    var cur: AccessibilityNodeInfo? = node
-    while (cur != null) {
-      if (cur.isClickable && cur.isEnabled) {
-        if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-      }
-      cur = cur.parent
-    }
-    val rect = Rect()
-    node.getBoundsInScreen(rect)
-    if (rect.width() > 0 && rect.height() > 0) {
-      val path = Path().apply { moveTo(rect.exactCenterX(), rect.exactCenterY()) }
+  private fun tapCenterGesture(node: AccessibilityNodeInfo): Boolean {
+    return runCatching {
+      val rect = Rect()
+      node.getBoundsInScreen(rect)
+      if (rect.width() <= 0 || rect.height() <= 0) return false
+      val cx = rect.exactCenterX().coerceAtLeast(1f)
+      val cy = rect.exactCenterY().coerceAtLeast(1f)
+      val path = Path().apply { moveTo(cx, cy) }
       val gesture =
         GestureDescription.Builder()
-          .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L))
+          .addStroke(GestureDescription.StrokeDescription(path, 0L, 75L))
           .build()
-      return dispatchGesture(gesture, null, null)
+      dispatchGesture(gesture, null, null)
+    }.getOrDefault(false)
+  }
+
+  private fun clickNodeOrCenter(node: AccessibilityNodeInfo): Boolean {
+    var cur: AccessibilityNodeInfo? = node
+    var depth = 0
+    while (cur != null && depth < 5) {
+      val cls = cur.className?.toString().orEmpty()
+      if (
+        cls.contains("ListView") ||
+          cls.contains("RecyclerView") ||
+          cls.contains("AdapterView") ||
+          cls.contains("ScrollView")
+      ) {
+        break
+      }
+      if (cur.isClickable && cur.isEnabled) {
+        if (runCatching { cur.performAction(AccessibilityNodeInfo.ACTION_CLICK) }.getOrDefault(false)) {
+          return true
+        }
+      }
+      cur = runCatching { cur.parent }.getOrNull()
+      depth++
     }
-    return false
+    return tapCenterGesture(node)
   }
 
   companion object {

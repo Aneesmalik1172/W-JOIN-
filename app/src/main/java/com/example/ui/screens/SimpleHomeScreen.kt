@@ -190,16 +190,11 @@ fun SimpleHomeScreen(
                 }
               }
               Text(
-                text =
-                  if (uiState.networkStatus.isOnline) "Online · ${uiState.settings.creditsBalance} credits"
-                  else "Offline · ${uiState.settings.creditsBalance} credits",
+                text = "100% Offline · ${uiState.settings.creditsBalance} credits",
                 style = MaterialTheme.typography.bodyMedium,
                 color =
-                  if (uiState.settings.creditsBalance > 0) {
-                    if (uiState.networkStatus.isOnline) extended.success else extended.warning
-                  } else {
-                    MaterialTheme.colorScheme.error
-                  },
+                  if (uiState.settings.creditsBalance > 0) extended.success
+                  else MaterialTheme.colorScheme.error,
               )
             }
           }
@@ -258,10 +253,14 @@ fun SimpleHomeScreen(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           item {
+            val accLabel =
+              when (uiState.accessibilityState) {
+                WhatsAppDetector.AccessibilityState.ACTIVE -> "Auto-Click: ON"
+                WhatsAppDetector.AccessibilityState.NEEDS_RECONNECT -> "Reconnect Auto-Click"
+                WhatsAppDetector.AccessibilityState.DISABLED -> "Enable Auto-Click"
+              }
             StatusChip(
-              label =
-                if (uiState.isAccessibilityEnabled) "Auto-Click: ON"
-                else "Enable Auto-Click",
+              label = accLabel,
               isReady = uiState.isAccessibilityEnabled,
               onClick = {
                 if (!uiState.isAccessibilityEnabled) showAccessibilityDialog = true
@@ -737,12 +736,23 @@ fun SimpleHomeScreen(
 
   // Accessibility Permission Disclosure Dialog
   if (showAccessibilityDialog) {
+    val needsReconnect =
+      uiState.accessibilityState == WhatsAppDetector.AccessibilityState.NEEDS_RECONNECT
     AlertDialog(
       onDismissRequest = { showAccessibilityDialog = false },
-      title = { Text("Enable Accessibility Service") },
+      title = {
+        Text(
+          if (needsReconnect) "Reconnect W JOIN Auto Adder"
+          else "Enable Accessibility Service"
+        )
+      },
       text = {
         Text(
-          "To open WhatsApp, search your target group, open the 3-dot menu → Add Members, enter each arranged number, select contact circles, and tap Add hands-free, W JOIN needs Android Accessibility Service permission.\n\nIf Android shows \"App was denied access\", tap Open App Info → top-right ⋮ → Allow restricted settings."
+          if (needsReconnect) {
+            "Android paused W JOIN Auto Adder (\"Not working. Tap for info.\").\n\nOpen Accessibility Settings → tap W JOIN Auto Adder → switch it OFF and back ON once."
+          } else {
+            "To open WhatsApp, search your target group, tap 3-dots → Add Members, enter each arranged number, select contacts, and tap Add hands-free, W JOIN needs Accessibility Service permission.\n\nIf Android shows \"App was denied access\", tap Open App Info → top-right ⋮ → Allow restricted settings."
+          }
         )
       },
       confirmButton = {

@@ -36,6 +36,8 @@ data class MainUiState(
   val settings: UserSettings = UserSettings(),
   val networkStatus: NetworkStatus = NetworkStatus(),
   val whatsAppStatus: WhatsAppInstallStatus = WhatsAppInstallStatus(),
+  val accessibilityState: WhatsAppDetector.AccessibilityState =
+    WhatsAppDetector.AccessibilityState.DISABLED,
   val isAccessibilityEnabled: Boolean = false,
   val isOverlayEnabled: Boolean = false,
 ) {
@@ -72,8 +74,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _whatsAppStatus =
     MutableStateFlow(WhatsAppDetector.inspectInstalledWhatsApp(application))
-  private val _accessibilityEnabled =
-    MutableStateFlow(WhatsAppDetector.isAccessibilityServiceEnabled(application))
+  private val _accessibilityState =
+    MutableStateFlow(WhatsAppDetector.inspectAccessibilityState(application))
   private val _overlayEnabled = MutableStateFlow(WhatsAppDetector.canDrawOverlays(application))
 
   private val _events = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -94,10 +96,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       prefs.settingsFlow,
       connectivity.networkStatus,
       _whatsAppStatus,
-      _accessibilityEnabled,
+      _accessibilityState,
       _overlayEnabled,
-    ) { settings, net, wa, acc, ov ->
-      SysBundle(settings, net, wa, acc, ov)
+    ) { settings, net, wa, accState, ov ->
+      SysBundle(settings, net, wa, accState, ov)
     }
 
   val uiState: StateFlow<MainUiState> =
@@ -110,7 +112,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
           settings = sys.settings,
           networkStatus = sys.net,
           whatsAppStatus = sys.wa,
-          isAccessibilityEnabled = sys.acc,
+          accessibilityState = sys.accState,
+          isAccessibilityEnabled = sys.accState == WhatsAppDetector.AccessibilityState.ACTIVE,
           isOverlayEnabled = sys.ov,
         )
       }
@@ -124,7 +127,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     connectivity.refresh()
     val preferred = uiState.value.settings.preferredWhatsAppPackage
     _whatsAppStatus.value = WhatsAppDetector.inspectInstalledWhatsApp(app, preferred)
-    _accessibilityEnabled.value = WhatsAppDetector.isAccessibilityServiceEnabled(app)
+    _accessibilityState.value = WhatsAppDetector.inspectAccessibilityState(app)
     _overlayEnabled.value = WhatsAppDetector.canDrawOverlays(app)
   }
 
@@ -185,16 +188,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
       viewModelScope.launch { _events.emit("Official WhatsApp is not installed on this device.") }
       return null
     }
-    if (!state.isAccessibilityEnabled) {
-      viewModelScope.launch {
-        _events.emit("Enable Accessibility Service first so W JOIN can auto-click in WhatsApp.")
-      }
-      return null
-    }
-    if (!state.networkStatus.isOnline) {
-      viewModelScope.launch {
-        _events.emit("Device is offline. WhatsApp needs internet to search & add members.")
-      }
+    if (state.accessibilityState != WhatsAppDetector.AccessibilityState.ACTIVE) {
+      val msg =
+        if (state.accessibilityState == WhatsAppDetector.AccessibilityState.NEEDS_RECONNECT) {
+          "Android paused W JOIN Auto Adder. Toggle it OFF & ON in Accessibility Settings."
+        } else {
+          "Enable Accessibility Service first so W JOIN can auto-click in WhatsApp."
+        }
+      viewModelScope.launch { _events.emit(msg) }
       return null
     }
 
@@ -393,7 +394,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val settings: UserSettings,
     val net: NetworkStatus,
     val wa: WhatsAppInstallStatus,
-    val acc: Boolean,
+    val accState: WhatsAppDetector.AccessibilityState,
     val ov: Boolean,
   )
 }
